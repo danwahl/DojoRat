@@ -1,0 +1,7 @@
+[submodule "third_party/RoboDojo"]
+	path = third_party/RoboDojo
+	url = https://github.com/robodojo-benchmark/RoboDojo.git
+[submodule "third_party/RoboProbe"]
+	path = third_party/RoboProbe
+	url = https://github.com/RoboProbe/RoboProbe.git
+	ignore = dirty

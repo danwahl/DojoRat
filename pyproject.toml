@@ -1,0 +1,9 @@
+[project]
+name = "dojorat"
+version = "0.0.0"
+description = "RoboDojo with a live rat on the table"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "trimesh"]
+
+[tool.uv]
+package = false

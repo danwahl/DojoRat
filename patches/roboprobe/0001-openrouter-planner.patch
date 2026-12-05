@@ -1,0 +1,88 @@
+diff --git a/policy/RoboDojo_Agent_L3_Inspect/policy.py b/policy/RoboDojo_Agent_L3_Inspect/policy.py
+index cc431c4..2831ca8 100644
+--- a/policy/RoboDojo_Agent_L3_Inspect/policy.py
++++ b/policy/RoboDojo_Agent_L3_Inspect/policy.py
+@@ -165,6 +165,15 @@ PLANNERS: dict[str, Planner] = {
+         provider="openai",
+         pin_session=False,
+     ),
++    "deepseek_flash": Planner(
++        "deepseek/deepseek-v4.1-flash-1017",
++        "chat",
++        "2024-03-01-preview",
++        endpoint="https://openrouter.ai/api/v1",
++        api_key_env="OPENROUTER_API_KEY",
++        provider="openai",
++        pin_session=False,
++    ),
+ }
+ DEFAULT_PLANNER = "astra"
+ 
+@@ -937,7 +946,9 @@ class AzureAgentClient:
+         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+     ) -> dict[str, Any]:
+         request: dict[str, Any] = {
+-            "model": self.model.split("/", 1)[-1],
++            # An OpenAI-compatible router names models vendor/model; Azure
++            # names a deployment without the vendor.
++            "model": self.model if self.provider == "openai" else self.model.split("/", 1)[-1],
+             "messages": messages,
+             "tools": tools or None,
+             "parallel_tool_calls": False,
+diff --git a/tests/test_robodojo_agent_l3_inspect.py b/tests/test_robodojo_agent_l3_inspect.py
+index 7370b04..4a1cfb9 100644
+--- a/tests/test_robodojo_agent_l3_inspect.py
++++ b/tests/test_robodojo_agent_l3_inspect.py
+@@ -2851,12 +2851,26 @@ def test_a_planner_name_carries_the_model_and_the_surface_it_answers_on():
+     assert kimi["reasoning_effort"] == "high"
+     assert kimi["timeout_s"] == 180.0
+ 
+-    assert set(PLANNERS) == {"astra", "gpt55", "kimi"}
++    deepseek = client_config_from_env(
++        _env(
++            {
++                "L3_INSPECT_PLANNER": "deepseek_flash",
++                "L3_INSPECT_BASE_URL": "https://openrouter.ai/api/v1",
++            }
++        )
++    )
++    assert deepseek["model"] == "deepseek/deepseek-v4.1-flash-1017"
++    assert deepseek["api_style"] == "chat"
++    assert deepseek["api_key_env"] == "OPENROUTER_API_KEY"
++    assert deepseek["provider"] == "openai"
++    assert deepseek["pin_session"] is False
++
++    assert set(PLANNERS) == {"astra", "gpt55", "kimi", "deepseek_flash"}
+     # astra vs gpt55 is about the model, so those two share the surface.
+     aidp = {
+         (name, p.api_style, p.api_version)
+         for name, p in PLANNERS.items()
+-        if name != "kimi"
++        if name in {"astra", "gpt55"}
+     }
+     assert aidp == {
+         ("astra", "responses", "2024-03-01-preview"),
+@@ -4669,3 +4683,23 @@ def test_without_a_prior_transcript_the_conversation_is_unchanged(tmp_path):
+     roles = [message["role"] for message in _first_request(seen)]
+     assert roles == ["system", "user", "user"]
+     assert policy.audit_config()["prior_transcript"] is None
++
++
++def test_a_router_keeps_the_vendor_in_the_model_name():
++    router = AzureAgentClient.from_env(
++        _env({
++            "L3_INSPECT_PLANNER": "deepseek_flash",
++            "L3_INSPECT_BASE_URL": "https://openrouter.ai/api/v1",
++            "OPENROUTER_API_KEY": "secret",
++        })
++    )
++    azure = AzureAgentClient.from_env(
++        _env({
++            DEFAULT_KEY_ENV: "secret",
++            "L3_INSPECT_API_STYLE": "chat",
++            "L3_INSPECT_MODEL": "azure/gpt-5.5-2026-04-24",
++        })
++    )
++
++    assert router._chat_request([], [])["model"] == "deepseek/deepseek-v4.1-flash-1017"
++    assert azure._chat_request([], [])["model"] == "gpt-5.5-2026-04-24"

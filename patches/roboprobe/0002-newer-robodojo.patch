@@ -1,0 +1,58 @@
+diff --git a/scripts/robodojo_capture_render_patch.py b/scripts/robodojo_capture_render_patch.py
+index c622257..30fd10b 100644
+--- a/scripts/robodojo_capture_render_patch.py
++++ b/scripts/robodojo_capture_render_patch.py
+@@ -77,6 +77,11 @@ def patch_obs_manager(path: Path) -> bool:
+ 
+ def patch_eval_env(path: Path) -> bool:
+     text = path.read_text()
++    if "self.obs_manager.render_for_capture()" in text and not any(
++        single_render in text for single_render, _ in CALL_SITES
++    ):
++        # Upstream's own capture sync (render until the cameras are current) is in.
++        return False
+     patched = False
+     for single_render, double_render in CALL_SITES:
+         if double_render in text:
+diff --git a/scripts/robodojo_hard_exit_patch.py b/scripts/robodojo_hard_exit_patch.py
+index 27adad1..c78a5f3 100644
+--- a/scripts/robodojo_hard_exit_patch.py
++++ b/scripts/robodojo_hard_exit_patch.py
+@@ -98,11 +98,15 @@ def patch_main(path: Path) -> bool:
+         text = text[: text.index(ENTRY_START)] + ENTRY_HARD_EXIT
+         path.write_text(text)
+         return True
+-    if CAP_PRINT + CAP_EXIT not in text:
++    # Upstream moved the cap into src/eval_client/recovery.py, which already
++    # ends in os._exit; only the normal return from main() is left to patch.
++    upstream_cap = "restart_or_exit(" in text
++    if not upstream_cap and CAP_PRINT + CAP_EXIT not in text:
+         raise SystemExit(f"Could not find the in-process restart cap in {path}")
+     if ENTRY not in text:
+         raise SystemExit(f"Could not find the __main__ entry point in {path}")
+-    text = text.replace(CAP_PRINT + CAP_EXIT, CAP_PRINT + CAP_HARD_EXIT, 1)
++    if not upstream_cap:
++        text = text.replace(CAP_PRINT + CAP_EXIT, CAP_PRINT + CAP_HARD_EXIT, 1)
+     text = text.replace(ENTRY, ENTRY_HARD_EXIT, 1)
+     path.write_text(text)
+     return True
+diff --git a/scripts/robodojo_sim_env.sh b/scripts/robodojo_sim_env.sh
+index 17a99fd..812e2bf 100755
+--- a/scripts/robodojo_sim_env.sh
++++ b/scripts/robodojo_sim_env.sh
+@@ -86,9 +86,12 @@ if [[ ! -e "${ROBODOJO_CUDA_NATIVE}/libcuda.so.1" ]]; then
+     | grep -v -- "-compat" \
+     | while read -r lib; do
+         # Keep only the build matching the loaded kernel module.
+-        kmod="$(sed -n 's/^NVRM version:.*Kernel Module *\([0-9.]*\).*/\1/p' /proc/driver/nvidia/version 2>/dev/null)"
+-        [[ -n "${kmod}" && "${lib}" == *"${kmod}" ]] && echo "${lib}"
+-      done | head -1)"
++        # The open module reports "Open Kernel Module for x86_64  595.58.03"; take the
++        # first dotted version on the NVRM line.
++        kmod="$(sed -n '/^NVRM version:/p' /proc/driver/nvidia/version 2>/dev/null \
++          | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)"
++        if [[ -n "${kmod}" && "${lib}" == *"${kmod}" ]]; then echo "${lib}"; fi
++      done | head -1 || true)"
+   if [[ -z "${stock_libcuda}" ]]; then
+     echo "[robodojo-env] WARNING: no libcuda matching the loaded kernel module; leaving library path alone" >&2
+   else
