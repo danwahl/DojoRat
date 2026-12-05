@@ -9,8 +9,9 @@ the centre if there is none.
 
 A task sets rat_walk to walk the rat instead, and RAT_WALK replaces it (it cannot turn a walk off): a strip in STRIPS with an
 optional direction ("far", "near,-"; + walks towards +x), or "x0,y0,x1,y1,seconds" in env-local
-metres. The rat waits at the start of the line until the policy's first control step, then walks
-it (rat_prop.Walk), slowing into an idle at the end. At that first step, when every object is in
+metres. A strip walk starts at one end of the strip and stops at its middle. The rat waits at the
+start of the line until the policy's first control step, then walks it (rat_prop.Walk), slowing
+into an idle that lasts the rest of the episode. At that first step, when every object is in
 its layout pose, a strip moves away from the table's middle, as little as it can, until the rat
 stays 15 mm clear of every scene object's bounding box (fixtures included); the step raises if it
 cannot, and so does a line that is not clear.
@@ -44,8 +45,8 @@ LOG_EVERY = 10  # physics steps between clearance log samples
 # tasks) by 15 mm.
 STRIPS = {"far": (0.20, 0.30), "near": (-0.345, -0.345)}
 STRIP_STEP = 0.005
-STRIP_X = 0.55  # a strip runs from -STRIP_X to STRIP_X
-WALK_S = 8.0  # general_pickup's 200 env steps of 10 physics steps (dt 0.004 s), from the first one
+STRIP_X = 0.55  # a strip walk starts at x -STRIP_X or STRIP_X and stops at the strip's middle, x 0
+WALK_S = 5.0  # 125 env steps of 10 physics steps (dt 0.004 s), from the first one
 FOLLOW = (0.0, 0.30, 0.22)  # the recording camera's offset from the rat, towards the table's middle
 
 
@@ -74,7 +75,7 @@ def walk_spec(spec):
         sign = -1.0 if parts[1:] == ["-"] else 1.0
         y, furthest = STRIPS[parts[0]]
         shifts = np.arange(0.0, abs(furthest - y) + 1e-9, STRIP_STEP) * np.sign(furthest - y)
-        return (-sign * STRIP_X, y, sign * STRIP_X, y, WALK_S), shifts
+        return (-sign * STRIP_X, y, 0.0, y, WALK_S), shifts
     if len(parts) != 5:
         raise ValueError(f"expected a strip in {sorted(STRIPS)} or x0,y0,x1,y1,seconds, got {spec!r}")
     return tuple(float(v) for v in parts), np.zeros(1)

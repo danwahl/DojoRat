@@ -3,20 +3,22 @@
 `RAT_WALK` (or a task's `rat_walk`) walks the rat along a strip across the table instead of
 idling it in place:
 
-- `far` and `near` are strips at y 0.20 and -0.345 (env-local metres), from x -0.55 to 0.55.
-  Add `,+` or `,-` for the direction; `+` walks towards +x.
+- `far` and `near` are strips at y 0.20 and -0.345 (env-local metres). A strip walk starts at
+  x -0.55 or 0.55 and stops at the strip's middle, x 0. Add `,+` or `,-` for the direction; `+`
+  walks towards +x, from x -0.55.
 - `x0,y0,x1,y1,seconds` gives any straight line.
 
-The rat stands at the start until the policy's first control step, then walks the strip over
-8 s of physics, slowing over the last second and crossfading into Idle. That is `general_pickup`'s
-200 env steps; in longer tasks the rat then idles at the end of the strip.
+The rat stands at the start until the policy's first control step, then walks over 5 s of physics
+(125 env steps), slowing over the last second and crossfading into an Idle that lasts the rest of
+the episode. Each task's four strip walks (`far,+`, `far,-`, `near,+`, `near,-`) end at one of two
+points, in view for the whole episode.
 
 ## Clearance
 
 The strips sit between the layout objects and the arms. The arm mounts reach y -0.402 at table
 height, and in most tasks so does the face of the head camera's mast (a post at x ±0.15). The near
 strip clears the mast by 15 mm, and at the arms' home pose the left arm's link6 passes 14 mm from
-the rat. The grippers hang over the near strip at home, so on that strip the rat walks under them.
+the rat near x 0, where a near walk stops. The grippers hang over the near strip at home, so on that strip the rat walks under them.
 
 At the policy's first control step a strip moves away from the table's middle, 5 mm at a time,
 until the rat stays 15 mm clear of every scene object's bounding box. The far strip may move out
