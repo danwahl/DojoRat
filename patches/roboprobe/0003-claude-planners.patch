@@ -1,0 +1,1019 @@
+diff --git a/policy/RoboDojo_Agent_L3_Inspect/planner_http_worker.py b/policy/RoboDojo_Agent_L3_Inspect/planner_http_worker.py
+index 3324d14..2158ce8 100644
+--- a/policy/RoboDojo_Agent_L3_Inspect/planner_http_worker.py
++++ b/policy/RoboDojo_Agent_L3_Inspect/planner_http_worker.py
+@@ -65,6 +65,16 @@ def _execute(payload: dict[str, Any]) -> dict[str, Any]:
+                 timeout=timeout_s,
+             )
+         return _response_dict(client.chat.completions.create(**request))
++    if api_style == "messages":
++        from anthropic import Anthropic
++
++        client = Anthropic(
++            api_key=api_key,
++            base_url=str(payload["azure_endpoint"]),
++            max_retries=0,
++            timeout=timeout_s,
++        )
++        return _response_dict(client.beta.messages.create(**request))
+     raise InfrastructureFailure(f"unsupported planner API style {api_style!r}")
+ 
+ 
+diff --git a/policy/RoboDojo_Agent_L3_Inspect/policy.py b/policy/RoboDojo_Agent_L3_Inspect/policy.py
+index 6a2be02..666dbca 100644
+--- a/policy/RoboDojo_Agent_L3_Inspect/policy.py
++++ b/policy/RoboDojo_Agent_L3_Inspect/policy.py
+@@ -21,6 +21,12 @@ from typing import Any
+ import numpy as np
+ from PIL import Image
+ 
++from XPolicyLab.utils.anthropic_messages import (
++    PRICES,
++    anthropic_to_chat_completion,
++    chat_messages_to_anthropic,
++    chat_tools_to_anthropic_tools,
++)
+ from XPolicyLab.utils.openai_responses import (
+     ReasoningReplayStore,
+     chat_messages_to_responses_input,
+@@ -175,6 +181,28 @@ PLANNERS: dict[str, Planner] = {
+         pin_session=False,
+     ),
+ }
++#: The claude_* planners speak Anthropic's native Messages API; each needs a
++#: price in anthropic_messages.PRICES so a run's spend can be read and capped.
++#: The timeout covers a reply that spends all of _MESSAGES_MAX_TOKENS.
++PLANNERS.update(
++    {
++        name: Planner(
++            model,
++            "messages",
++            "",
++            endpoint="https://api.anthropic.com",
++            api_key_env="ANTHROPIC_API_KEY",
++            timeout_s=600.0,
++            provider="anthropic",
++            pin_session=False,
++        )
++        for name, model in (
++            ("claude_haiku", "claude-haiku-5-5"),
++            ("claude_sonnet", "claude-sonnet-5-5"),
++            ("claude_opus", "claude-opus-5-5"),
++        )
++    }
++)
+ DEFAULT_PLANNER = "astra"
+ 
+ #: Variables the run reads keys from, in the order it reaches for them.
+@@ -203,6 +231,12 @@ _DEFAULT_MAX_LLM_CALLS = 100
+ _DEFAULT_MAX_RETRIES = 12
+ _DEFAULT_TIMEOUT_S = 60.0
+ _DEFAULT_HARD_TIMEOUT_S = 0.0
++#: Room for adaptive thinking and the tool call it ends in, within what a
++#: non-streaming Messages request can return before an HTTP timeout.
++_MESSAGES_MAX_TOKENS = 16_000
++#: Lets a Messages request drop thinking blocks invalidated by an edit to the
++#: history before them, which stubbing older camera images is.
++_THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+ _DEFAULT_IMAGE_HORIZON = 2
+ # imitate_sorting_sequence: the opposite arm replays a per-layout trajectory
+ # while the policy must hold still, and moving one step early ends the episode
+@@ -380,8 +414,19 @@ def _required_base_url(env: Mapping[str, str], planner: Planner) -> str:
+     return str(raw).strip()
+ 
+ 
++_MESSAGES_EFFORTS = ("low", "medium", "high", "xhigh", "max")
++
++
+ def _reasoning_effort_for(name: str, requested: str) -> str:
+     """Map a requested effort onto the values this planner's provider accepts."""
++    if PLANNERS[name].api_style == "messages":
++        effort = requested.strip().lower()
++        if effort not in _MESSAGES_EFFORTS:
++            raise InfrastructureFailure(
++                f"L3_INSPECT_REASONING_EFFORT={requested!r} is not a Claude "
++                f"effort; expected one of: {', '.join(_MESSAGES_EFFORTS)}"
++            )
++        return effort
+     if name != "kimi":
+         return requested
+     mapped = _KIMI_REASONING_EFFORT.get(requested.strip().lower())
+@@ -419,28 +464,46 @@ def client_config_from_env(env: Mapping[str, str]) -> dict[str, Any]:
+         planner.timeout_s if planner.timeout_s is not None else _DEFAULT_TIMEOUT_S
+     )
+     reasoning_default = planner.reasoning_effort or _DEFAULT_REASONING_EFFORT
++    base_url = _required_base_url(env, planner)
++    api_style = _optional_str(env, "L3_INSPECT_API_STYLE", planner.api_style).lower()
+     return {
+         "planner": name,
+         "model": _optional_str(env, "L3_INSPECT_MODEL", planner.model),
+-        "azure_endpoint": _required_base_url(env, planner),
++        "azure_endpoint": base_url,
+         "api_version": _optional_str(env, "L3_INSPECT_API_VERSION", planner.api_version),
+         "api_key_env": _optional_str(
+             env, "L3_INSPECT_API_KEY_ENV", planner.api_key_env or _DEFAULT_KEY_ENV
+         ),
+         "timeout_s": _optional_float(env, "L3_INSPECT_TIMEOUT_S", timeout_default),
+         "hard_timeout_s": hard_timeout_s,
+-        "api_style": _optional_str(
+-            env, "L3_INSPECT_API_STYLE", planner.api_style
+-        ).lower(),
++        "api_style": api_style,
+         "reasoning_effort": _reasoning_effort_for(
+             name,
+             _optional_str(env, "L3_INSPECT_REASONING_EFFORT", reasoning_default),
+         ),
+         "provider": planner.provider,
+         "pin_session": planner.pin_session,
++        "route": _route_for(
++            base_url, api_style, _optional_str(env, "L3_INSPECT_ROUTE", "")
++        ),
+     }
+ 
+ 
++def _route_for(base_url: str, api_style: str, value: str) -> tuple[str, ...]:
++    """OpenRouter providers to pin a planner to, in order, from a comma-separated list.
++
++    A router picks a provider per call, and providers differ in quantization and
++    in whether they cache a prompt, so a run that must be comparable names its
++    providers and gets no fallback to others.
++    """
++    route = tuple(name.strip() for name in value.split(",") if name.strip())
++    if route and ("openrouter.ai" not in base_url or api_style != "chat"):
++        raise InfrastructureFailure(
++            "L3_INSPECT_ROUTE applies only to chat/completions on an OpenRouter base URL"
++        )
++    return route
++
++
+ def api_key_pool(env: Mapping[str, str], names: str) -> list[tuple[str, str]]:
+     """The keys this run may spend, paired with the variable each came from.
+ 
+@@ -625,7 +688,8 @@ class AzureAgentClient:
+ 
+     Talks to the Responses API by default and returns chat-shaped results, so
+     the agent keeps its chat ``messages`` plumbing. ``L3_INSPECT_API_STYLE=chat``
+-    restores chat/completions, which cannot carry reasoning alongside tools.
++    restores chat/completions, which cannot carry reasoning alongside tools,
++    and the claude_* planners use Anthropic's Messages API.
+     """
+ 
+     def __init__(
+@@ -644,6 +708,7 @@ class AzureAgentClient:
+         api_style: str = _DEFAULT_API_STYLE,
+         reasoning_effort: str = _DEFAULT_REASONING_EFFORT,
+         provider: str = "azure",
++        route: Sequence[str] = (),
+     ) -> None:
+         self.model = model
+         self.azure_endpoint = azure_endpoint
+@@ -667,6 +732,7 @@ class AzureAgentClient:
+         self.session_id = session_id
+         self.api_style = api_style
+         self.reasoning_effort = reasoning_effort
++        self.route = tuple(route)
+         # Reasoning items carry resource-bound encrypted state, so they live
+         # here rather than in the agent's chat message list.
+         self.reasoning_store = ReasoningReplayStore()
+@@ -799,6 +865,12 @@ class AzureAgentClient:
+         max_retries = _optional_int(env, "L3_INSPECT_MAX_RETRIES", _DEFAULT_MAX_RETRIES)
+         keep_all_images = _optional_bool(env, "L3_INSPECT_KEEP_ALL_IMAGES", True)
+         api_style = str(config["api_style"])
++        if api_style == "messages":
++            if config["model"] not in PRICES:
++                raise InfrastructureFailure(
++                    f"no price for {config['model']!r} in anthropic_messages.PRICES; "
++                    "a run's spend could not be read or capped"
++                )
+         pin_session = bool(config["pin_session"])
+         if not pin_session:
+             # Moonshot caches prefixes itself; AIDP sticky-session headers
+@@ -824,6 +896,7 @@ class AzureAgentClient:
+             api_style=api_style,
+             reasoning_effort=str(config["reasoning_effort"]),
+             provider=str(config["provider"]),
++            route=tuple(config["route"]),
+         )
+ 
+     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+@@ -865,11 +938,12 @@ class AzureAgentClient:
+     def _isolated_azure_complete(
+         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+     ) -> dict[str, Any]:
+-        request = (
+-            self._responses_request(messages, tools)
+-            if self.uses_responses_api()
+-            else self._chat_request(messages, tools)
+-        )
++        if self.uses_responses_api():
++            request = self._responses_request(messages, tools)
++        elif self.uses_messages_api():
++            request = self._messages_request(messages, tools)
++        else:
++            request = self._chat_request(messages, tools)
+         payload = {
+             "api_style": self.api_style,
+             "provider": self.provider,
+@@ -937,11 +1011,50 @@ class AzureAgentClient:
+             return responses_to_chat_completion(
+                 response, reasoning_store=self.reasoning_store
+             )
++        if self.uses_messages_api():
++            return anthropic_to_chat_completion(
++                response, model=self.model, reasoning_store=self.reasoning_store
++            )
+         return response
+ 
+     def uses_responses_api(self) -> bool:
+         return self.api_style == "responses"
+ 
++    def uses_messages_api(self) -> bool:
++        return self.api_style == "messages"
++
++    def _messages_request(
++        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
++    ) -> dict[str, Any]:
++        system, turns = chat_messages_to_anthropic(
++            messages, reasoning_store=self.reasoning_store
++        )
++        request: dict[str, Any] = {
++            "model": self.model,
++            "max_tokens": _MESSAGES_MAX_TOKENS,
++            "messages": turns,
++            # With L3_INSPECT_KEEP_ALL_IMAGES=0 each new observation stubs an
++            # older image, which invalidates every thinking block after it;
++            # drop_block sends the turn without them instead of failing it.
++            "thinking": {
++                "type": "adaptive",
++                "display": "summarized",
++                "block_binding": {"prefix_mismatch_behavior": "drop_block"},
++            },
++            "betas": [_THINKING_BINDING_BETA],
++            "output_config": {"effort": self.reasoning_effort},
++            # Each turn resends the episode so far; cached, the history is
++            # billed at a cache read's fraction of the input price after the
++            # turn that first writes it.
++            "cache_control": {"type": "ephemeral"},
++        }
++        if system:
++            request["system"] = system
++        if tools:
++            request["tools"] = chat_tools_to_anthropic_tools(tools)
++            request["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
++        return request
++
+     def _chat_request(
+         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+     ) -> dict[str, Any]:
+@@ -957,6 +1070,10 @@ class AzureAgentClient:
+         if "openrouter.ai" in (self.azure_endpoint or ""):
+             # OpenRouter reports each call's cost in its usage only when asked.
+             request["extra_body"] = {"usage": {"include": True}}
++            if self.route:
++                request["extra_body"]["provider"] = {
++                    "order": list(self.route), "allow_fallbacks": False
++                }
+         if self.session_id:
+             request["extra_headers"] = session_headers(self.session_id)
+         return request
+@@ -984,6 +1101,8 @@ class AzureAgentClient:
+     ) -> dict[str, Any]:
+         if self.uses_responses_api():
+             return self._responses_complete(messages, tools)
++        if self.uses_messages_api():
++            return self._messages_complete(messages, tools)
+         try:
+             if self.provider == "openai":
+                 from openai import OpenAI
+@@ -1048,6 +1167,35 @@ class AzureAgentClient:
+                 f"provider returned an unreadable response: {error}"
+             ) from None
+ 
++    def _messages_complete(
++        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
++    ) -> dict[str, Any]:
++        try:
++            from anthropic import Anthropic
++        except ImportError:
++            raise InfrastructureFailure("anthropic package is not installed") from None
++        try:
++            client = Anthropic(
++                api_key=self.api_key,
++                base_url=self.azure_endpoint,
++                max_retries=0,
++                timeout=self.timeout_s,
++            )
++        except Exception:
++            raise InfrastructureFailure("failed to construct Anthropic client") from None
++        request = self._messages_request(messages, tools)
++        try:
++            response = client.beta.messages.create(**request)
++        except Exception as error:
++            raise classify_openai_error(error) from None
++        try:
++            payload = json.loads(response.model_dump_json())
++        except (TypeError, ValueError, json.JSONDecodeError):
++            raise InfrastructureFailure("provider returned malformed JSON") from None
++        return anthropic_to_chat_completion(
++            payload, model=self.model, reasoning_store=self.reasoning_store
++        )
++
+ 
+ def _format_bound(value: float) -> str:
+     """Format one finite action bound compactly for the model-facing schema."""
+@@ -1978,6 +2126,7 @@ class JointAgentPolicy:
+             "model": client["model"],
+             "azure_endpoint": client["azure_endpoint"],
+             "api_version": client["api_version"],
++            "route": list(client["route"]),
+             # How many accounts this episode could draw on, not which ones. A
+             # throttled run that had one key reads very differently from one
+             # that had two. Deliberately not named after the key: the transcript
+diff --git a/tests/test_anthropic_messages.py b/tests/test_anthropic_messages.py
+new file mode 100644
+index 0000000..5789c6e
+--- /dev/null
++++ b/tests/test_anthropic_messages.py
+@@ -0,0 +1,160 @@
++"""Translation between chat/completions payloads and the Anthropic Messages API."""
++
++import pytest
++
++from XPolicyLab.utils.anthropic_messages import (
++    anthropic_cost,
++    anthropic_to_chat_completion,
++    chat_messages_to_anthropic,
++    chat_tools_to_anthropic_tools,
++)
++from XPolicyLab.utils.openai_responses import ReasoningReplayStore
++
++
++def test_tool_schemas_become_input_schemas():
++    tools = chat_tools_to_anthropic_tools(
++        [
++            {
++                "type": "function",
++                "function": {
++                    "name": "move_to",
++                    "description": "Move an arm.",
++                    "parameters": {"type": "object", "properties": {"x": {"type": "number"}}},
++                },
++            }
++        ]
++    )
++
++    assert tools == [
++        {
++            "name": "move_to",
++            "description": "Move an arm.",
++            "input_schema": {"type": "object", "properties": {"x": {"type": "number"}}},
++        }
++    ]
++
++
++def test_a_tool_result_and_the_next_observation_share_one_user_turn():
++    system, turns = chat_messages_to_anthropic(
++        [
++            {"role": "system", "content": "Drive the arm."},
++            {"role": "user", "content": "Goal: stack."},
++            {
++                "role": "assistant",
++                "content": "Moving.",
++                "tool_calls": [
++                    {
++                        "id": "call-1",
++                        "type": "function",
++                        "function": {"name": "move_to", "arguments": '{"x": 1}'},
++                    }
++                ],
++            },
++            {"role": "tool", "tool_call_id": "call-1", "content": "Accepted."},
++            {
++                "role": "user",
++                "content": [
++                    {"type": "text", "text": "camera 'head':"},
++                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}},
++                ],
++            },
++        ]
++    )
++
++    assert system == "Drive the arm."
++    assert [t["role"] for t in turns] == ["user", "assistant", "user"]
++    assert turns[1]["content"] == [
++        {"type": "text", "text": "Moving."},
++        {"type": "tool_use", "id": "call-1", "name": "move_to", "input": {"x": 1}},
++    ]
++    assert turns[2]["content"] == [
++        {"type": "tool_result", "tool_use_id": "call-1", "content": "Accepted."},
++        {"type": "text", "text": "camera 'head':"},
++        {
++            "type": "image",
++            "source": {"type": "base64", "media_type": "image/jpeg", "data": "QUJD"},
++        },
++    ]
++
++
++def test_a_text_only_reply_replays_its_thinking_too():
++    store = ReasoningReplayStore()
++    reply = anthropic_to_chat_completion(
++        {
++            "id": "msg-1",
++            "stop_reason": "end_turn",
++            "content": [
++                {"type": "thinking", "thinking": "", "signature": "sig"},
++                {"type": "text", "text": "I see a rat.", "citations": None},
++            ],
++            "usage": {"input_tokens": 10, "output_tokens": 5},
++        },
++        model="claude-haiku-5-5",
++        reasoning_store=store,
++    )
++    message = reply["choices"][0]["message"]
++    assert reply["choices"][0]["finish_reason"] == "stop"
++    assert "reasoning" not in message  # an empty thinking block has no summary to show
++
++    _, turns = chat_messages_to_anthropic(
++        [{"role": "user", "content": "Go."}, message], reasoning_store=store
++    )
++
++    assert turns[1]["content"] == [
++        {"type": "thinking", "thinking": "", "signature": "sig"},
++        {"type": "text", "text": "I see a rat."},
++    ]
++
++
++def test_identical_text_replies_each_replay_their_own_thinking():
++    store = ReasoningReplayStore()
++    history = [{"role": "user", "content": "Go."}]
++    for signature in ("first", "second"):
++        reply = anthropic_to_chat_completion(
++            {
++                "stop_reason": "end_turn",
++                "content": [
++                    {"type": "thinking", "thinking": "", "signature": signature},
++                    {"type": "text", "text": "Looking again."},
++                ],
++                "usage": {},
++            },
++            model="claude-haiku-5-5",
++            reasoning_store=store,
++        )
++        history += [reply["choices"][0]["message"], {"role": "user", "content": "Go."}]
++
++    _, turns = chat_messages_to_anthropic(history, reasoning_store=store)
++
++    assert [t["content"][0]["signature"] for t in turns if t["role"] == "assistant"] == [
++        "first",
++        "second",
++    ]
++
++
++def test_a_refusal_reads_as_a_content_filter():
++    reply = anthropic_to_chat_completion(
++        {"stop_reason": "refusal", "content": [], "usage": {}}, model="claude-haiku-5-5"
++    )
++
++    assert reply["choices"][0]["finish_reason"] == "content_filter"
++
++
++def test_cost_prices_the_cache_and_the_long_prompt_tier():
++    cached = anthropic_cost(
++        "claude-haiku-5-5",
++        {
++            "input_tokens": 1_000,
++            "cache_creation_input_tokens": 2_000,
++            "cache_read_input_tokens": 50_000,
++            "output_tokens": 400,
++        },
++    )
++    long = anthropic_cost("claude-haiku-5-5", {"input_tokens": 120_000, "output_tokens": 0})
++    sonnet = anthropic_cost("claude-sonnet-5-5", {"cache_read_input_tokens": 100_000})
++
++    assert cached == pytest.approx((1_000 + 1.25 * 2_000 + 0.1 * 50_000) * 0.10e-6 + 400 * 0.50e-6)
++    assert long == pytest.approx(120_000 * 0.50e-6)
++    assert sonnet == pytest.approx(0.05 * 100_000 * 2.00e-6)
++    with pytest.raises(KeyError):
++        anthropic_cost("claude-unpriced", {})
+diff --git a/tests/test_robodojo_agent_l3_inspect.py b/tests/test_robodojo_agent_l3_inspect.py
+index 4a1cfb9..a0b642b 100644
+--- a/tests/test_robodojo_agent_l3_inspect.py
++++ b/tests/test_robodojo_agent_l3_inspect.py
+@@ -14,6 +14,7 @@ import os
+ import re
+ import shutil
+ import subprocess
++import sys
+ import time
+ from dataclasses import replace
+ from pathlib import Path
+@@ -59,6 +60,7 @@ from XPolicyLab.policy.RoboDojo_Agent_L3_Inspect.types import (
+     Observation,
+     Policy,
+ )
++from XPolicyLab.utils.anthropic_messages import PRICES
+ from XPolicyLab.utils.process_data import decode_image_bit
+ 
+ DEFAULT_ENDPOINT = "https://api.openai.com/v1"
+@@ -336,6 +338,37 @@ def test_client_config_refuses_to_start_without_a_base_url():
+         client_config_from_env({"L3_INSPECT_PLANNER": "kimi"})
+ 
+ 
++def test_an_openrouter_planner_can_be_pinned_to_its_providers():
++    openrouter = {
++        "L3_INSPECT_PLANNER": "deepseek_flash",
++        "L3_INSPECT_BASE_URL": "https://openrouter.ai/api/v1",
++    }
++    config = client_config_from_env(
++        _env({**openrouter, "L3_INSPECT_ROUTE": "DeepSeek, Together"})
++    )
++    client = AzureAgentClient(
++        model=config["model"],
++        azure_endpoint=config["azure_endpoint"],
++        api_version=config["api_version"],
++        api_key="key",
++        provider=config["provider"],
++        route=config["route"],
++    )
++
++    assert config["route"] == ("DeepSeek", "Together")
++    assert client._chat_request([], [])["extra_body"] == {
++        "usage": {"include": True},
++        "provider": {"order": ["DeepSeek", "Together"], "allow_fallbacks": False},
++    }
++    assert client_config_from_env(_env(openrouter))["route"] == ()
++    with pytest.raises(InfrastructureFailure, match="OpenRouter base URL"):
++        client_config_from_env(_env({"L3_INSPECT_ROUTE": "DeepSeek"}))
++    with pytest.raises(InfrastructureFailure, match="chat/completions"):
++        client_config_from_env(
++            _env({**openrouter, "L3_INSPECT_API_STYLE": "responses", "L3_INSPECT_ROUTE": "x"})
++        )
++
++
+ def test_rgb_jpeg_encoding_preserves_red_and_blue_pixels():
+     red = np.zeros((2, 2, 3), dtype=np.uint8)
+     red[:, :, 0] = 255
+@@ -685,6 +718,116 @@ class OpenAI:
+     ]
+ 
+ 
++def _fake_anthropic(tmp_path, monkeypatch):
++    """A stand-in anthropic package that records each request to a file."""
++    fake_root = tmp_path / "fake_packages"
++    package = fake_root / "anthropic"
++    package.mkdir(parents=True)
++    package.joinpath("__init__.py").write_text(
++        """
++import json
++import os
++
++
++class _Response:
++    def model_dump_json(self):
++        return os.environ["L3_INSPECT_TEST_RESPONSE"]
++
++
++class _Messages:
++    def create(self, **request):
++        with open(os.environ["L3_INSPECT_TEST_REQUESTS"], "a") as f:
++            f.write(json.dumps(request) + "\\n")
++        return _Response()
++
++
++class Anthropic:
++    def __init__(self, **config):
++        self.beta = type("Beta", (), {"messages": _Messages()})()
++"""
++    )
++    old_pythonpath = os.environ.get("PYTHONPATH", "")
++    monkeypatch.setenv(
++        "PYTHONPATH",
++        f"{fake_root}{os.pathsep}{old_pythonpath}" if old_pythonpath else str(fake_root),
++    )
++    monkeypatch.syspath_prepend(str(fake_root))
++    monkeypatch.delitem(sys.modules, "anthropic", raising=False)
++    requests = tmp_path / "requests.jsonl"
++    monkeypatch.setenv("L3_INSPECT_TEST_REQUESTS", str(requests))
++    monkeypatch.setenv(
++        "L3_INSPECT_TEST_RESPONSE",
++        json.dumps(
++            {
++                "id": "msg-1",
++                "model": "claude-haiku-5-5",
++                "stop_reason": "tool_use",
++                "content": [
++                    {"type": "thinking", "thinking": "Reach left.", "signature": "sig"},
++                    {
++                        "type": "tool_use",
++                        "id": "toolu-1",
++                        "name": "move_joints",
++                        "input": {"targets": {"left_joint1": 0.0}, "note": "move"},
++                        "caller": None,
++                    },
++                ],
++                "usage": {"input_tokens": 1000, "output_tokens": 100},
++            }
++        ),
++    )
++    return requests
++
++
++@pytest.mark.parametrize("hard_timeout_s", ["0", "5"])
++def test_a_claude_planner_speaks_messages_and_replays_its_thinking(
++    monkeypatch, tmp_path, hard_timeout_s
++):
++    requests = _fake_anthropic(tmp_path, monkeypatch)
++    client = AzureAgentClient.from_env(
++        _env({
++            "ANTHROPIC_API_KEY": "secret",
++            "L3_INSPECT_PLANNER": "claude_haiku",
++            "L3_INSPECT_BASE_URL": "https://api.anthropic.com",
++            "L3_INSPECT_HARD_TIMEOUT_S": hard_timeout_s,
++        })
++    )
++    tools = [{"type": "function", "function": {"name": "move_joints", "parameters": {}}}]
++    history = [
++        {"role": "system", "content": "You drive an arm."},
++        {"role": "user", "content": "Goal: reach."},
++    ]
++
++    result = client.complete(history, tools)
++
++    message = result["choices"][0]["message"]
++    assert message["tool_calls"][0]["id"] == "toolu-1"
++    assert message["reasoning"] == "Reach left."
++    assert result["usage"]["cost"] == pytest.approx((1000 * 0.10 + 100 * 0.50) / 1e6)
++
++    history += [message, {"role": "tool", "tool_call_id": "toolu-1", "content": "ok"}]
++    client.complete(history, tools)
++    first, second = (json.loads(line) for line in requests.read_text().splitlines())
++    assert first["system"] == "You drive an arm."
++    assert first["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
++    assert first["betas"] == ["thinking-binding-controls-2026-08-01"]
++    assert first["thinking"]["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
++    assert "secret" not in requests.read_text()
++    assert second["messages"][1] == {
++        "role": "assistant",
++        "content": [
++            {"type": "thinking", "thinking": "Reach left.", "signature": "sig"},
++            {
++                "type": "tool_use",
++                "id": "toolu-1",
++                "name": "move_joints",
++                "input": {"targets": {"left_joint1": 0.0}, "note": "move"},
++            },
++        ],
++    }
++    assert second["messages"][2]["content"][0]["type"] == "tool_result"
++
++
+ def test_the_parent_retries_after_killing_a_wedged_worker(monkeypatch, tmp_path):
+     worker = tmp_path / "retry_worker.py"
+     count_file = tmp_path / "calls"
+@@ -2865,7 +3008,27 @@ def test_a_planner_name_carries_the_model_and_the_surface_it_answers_on():
+     assert deepseek["provider"] == "openai"
+     assert deepseek["pin_session"] is False
+ 
+-    assert set(PLANNERS) == {"astra", "gpt55", "kimi", "deepseek_flash"}
++    haiku = client_config_from_env(
++        _env(
++            {
++                "L3_INSPECT_PLANNER": "claude_haiku",
++                "L3_INSPECT_BASE_URL": "https://api.anthropic.com",
++            }
++        )
++    )
++    assert haiku["model"] == "claude-haiku-5-5"
++    assert haiku["api_style"] == "messages"
++    assert haiku["api_key_env"] == "ANTHROPIC_API_KEY"
++    assert haiku["pin_session"] is False
++
++    assert set(PLANNERS) == {
++        "astra", "gpt55", "kimi", "deepseek_flash",
++        "claude_haiku", "claude_sonnet", "claude_opus",
++    }
++    # A spend cap reads usage.cost, so a Messages planner must have a price.
++    assert all(
++        p.model in PRICES for p in PLANNERS.values() if p.api_style == "messages"
++    )
+     # astra vs gpt55 is about the model, so those two share the surface.
+     aidp = {
+         (name, p.api_style, p.api_version)
+@@ -2876,6 +3039,7 @@ def test_a_planner_name_carries_the_model_and_the_surface_it_answers_on():
+         ("astra", "responses", "2024-03-01-preview"),
+         ("gpt55", "responses", "2024-03-01-preview"),
+     }
++
+     assert PLANNERS["kimi"].api_style == "responses"
+ 
+     # Still overridable one key at a time, which is how a model is tried
+@@ -2887,6 +3051,28 @@ def test_a_planner_name_carries_the_model_and_the_surface_it_answers_on():
+     assert tried["api_style"] == "chat"
+ 
+ 
++@pytest.mark.parametrize(
++    "overrides, message",
++    [
++        ({"L3_INSPECT_MODEL": "claude-unpriced"}, "no price"),
++        ({"L3_INSPECT_REASONING_EFFORT": "minimal"}, "not a Claude effort"),
++    ],
++)
++def test_a_claude_planner_refuses_settings_the_api_would_fail_on(overrides, message):
++    env = _env(
++        {
++            "ANTHROPIC_API_KEY": "secret",
++            "L3_INSPECT_PLANNER": "claude_haiku",
++            "L3_INSPECT_BASE_URL": "https://api.anthropic.com",
++            **overrides,
++        }
++    )
++
++    with pytest.raises(InfrastructureFailure, match=message):
++        AzureAgentClient.from_env(env)
++
++
++
+ def test_no_run_script_pins_the_model_over_the_planner():
+     """An explicit model beats the planner, so a script must not supply one.
+ 
+diff --git a/utils/anthropic_messages.py b/utils/anthropic_messages.py
+new file mode 100644
+index 0000000..90a56a9
+--- /dev/null
++++ b/utils/anthropic_messages.py
+@@ -0,0 +1,275 @@
++"""Translate between chat/completions payloads and the Anthropic Messages API.
++
++The same boundary as ``openai_responses``: the agent keeps building chat
++``messages`` and reading ``choices[0].message``, and only the wire format
++changes. Three things differ from chat/completions:
++
++- System messages leave the list for the request's ``system`` field, a tool
++  result is a ``tool_result`` block in a user turn, and an image is a base64
++  ``image`` block rather than a data URI.
++- A reply's thinking blocks must go back unchanged on later turns, and in the
++  order the model wrote them. The whole content of each reply is therefore kept
++  in a ``ReasoningReplayStore``, keyed by its tool call (or, when it made none,
++  by its text and how many earlier replies had the same text), and replayed
++  verbatim in place of the chat-shaped assistant message.
++- The API reports tokens, not dollars. ``anthropic_cost`` prices a call from its
++  usage so that a run's spend reads the same ``usage.cost`` an OpenRouter call
++  carries.
++"""
++
++from __future__ import annotations
++
++import json
++from typing import Any
++
++from .openai_responses import ReasoningReplayStore
++
++__all__ = [
++    "PRICES",
++    "anthropic_cost",
++    "anthropic_to_chat_completion",
++    "chat_messages_to_anthropic",
++    "chat_tools_to_anthropic_tools",
++]
++
++#: Dollars per million tokens: (input, output); a cache read as a multiple of
++#: the input price; and the pair that applies once a prompt passes
++#: ``long_prompt`` tokens, where the model has one.
++PRICES: dict[str, dict[str, Any]] = {
++    "claude-haiku-5-5": {
++        "base": (0.10, 0.50), "cache_read": 0.10, "long": (0.50, 2.50), "long_prompt": 100_000,
++    },
++    "claude-sonnet-5-5": {"base": (2.00, 10.00), "cache_read": 0.05},
++    "claude-opus-5-5": {"base": (4.00, 20.00), "cache_read": 0.05},
++}
++#: A five-minute cache write, as a multiple of the input price.
++_CACHE_WRITE = 1.25
++
++_FINISH_REASONS = {
++    "tool_use": "tool_calls",
++    "end_turn": "stop",
++    "stop_sequence": "stop",
++    "pause_turn": "stop",
++    "max_tokens": "length",
++    "refusal": "content_filter",
++}
++
++
++def chat_tools_to_anthropic_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
++    out = []
++    for tool in tools or []:
++        function = tool.get("function", tool)
++        out.append(
++            {
++                "name": function["name"],
++                "description": function.get("description") or "",
++                "input_schema": function.get("parameters")
++                or {"type": "object", "properties": {}},
++            }
++        )
++    return out
++
++
++def _text(content: Any) -> str:
++    if isinstance(content, str):
++        return content
++    if isinstance(content, list):
++        return "\n".join(
++            str(part.get("text") or "") for part in content if isinstance(part, dict)
++        )
++    return "" if content is None else str(content)
++
++
++def _image_block(url: str) -> dict[str, Any]:
++    header, _, data = url.partition(",")
++    if not header.startswith("data:") or ";base64" not in header:
++        return {"type": "image", "source": {"type": "url", "url": url}}
++    media_type = header[len("data:"):].split(";", 1)[0]
++    return {
++        "type": "image",
++        "source": {"type": "base64", "media_type": media_type, "data": data},
++    }
++
++
++def _user_blocks(content: Any) -> list[dict[str, Any]]:
++    if not isinstance(content, list):
++        text = _text(content)
++        return [{"type": "text", "text": text}] if text else []
++    blocks = []
++    for part in content:
++        if not isinstance(part, dict):
++            continue
++        if part.get("type") == "image_url":
++            blocks.append(_image_block(str((part.get("image_url") or {}).get("url"))))
++        elif part.get("text"):
++            blocks.append({"type": "text", "text": str(part["text"])})
++    return blocks
++
++
++def _replay_key(message: dict[str, Any], repeat: int) -> str | None:
++    """A reply's tool call id, or its text and ``repeat``, the number of earlier
++    replies in the episode with the same text and no tool call."""
++    calls = message.get("tool_calls") or []
++    if calls:
++        return str(calls[0].get("id"))
++    text = _text(message.get("content"))
++    return f"text:{repeat}:{text}" if text else None
++
++
++def _assistant_blocks(
++    message: dict[str, Any], repeat: int, store: ReasoningReplayStore | None
++) -> list[dict[str, Any]]:
++    if store is not None:
++        recorded = store.items_for(_replay_key(message, repeat))
++        if recorded:
++            return recorded
++    blocks: list[dict[str, Any]] = []
++    text = _text(message.get("content"))
++    if text:
++        blocks.append({"type": "text", "text": text})
++    for call in message.get("tool_calls") or []:
++        function = call.get("function") or {}
++        try:
++            arguments = json.loads(function.get("arguments") or "{}")
++        except json.JSONDecodeError:
++            arguments = {}
++        blocks.append(
++            {
++                "type": "tool_use",
++                "id": call.get("id"),
++                "name": function.get("name"),
++                "input": arguments if isinstance(arguments, dict) else {},
++            }
++        )
++    return blocks
++
++
++def chat_messages_to_anthropic(
++    messages: list[dict[str, Any]],
++    *,
++    reasoning_store: ReasoningReplayStore | None = None,
++) -> tuple[str, list[dict[str, Any]]]:
++    """Split chat ``messages`` into a system prompt and Messages-API turns.
++
++    Consecutive user-side entries (tool results, then the next observation)
++    merge into one user turn, which keeps each ``tool_result`` directly after
++    the ``tool_use`` it answers.
++    """
++    system: list[str] = []
++    turns: list[dict[str, Any]] = []
++    repeats: dict[str, int] = {}
++
++    def append(role: str, blocks: list[dict[str, Any]]) -> None:
++        if not blocks:
++            return
++        if turns and turns[-1]["role"] == role:
++            turns[-1]["content"].extend(blocks)
++        else:
++            turns.append({"role": role, "content": list(blocks)})
++
++    for message in messages:
++        if not isinstance(message, dict):
++            continue
++        role = message.get("role")
++        if role in {"system", "developer"}:
++            system.append(_text(message.get("content")))
++        elif role == "assistant":
++            text = _text(message.get("content"))
++            repeat = 0 if message.get("tool_calls") else repeats.get(text, 0)
++            repeats[text] = repeat + (not message.get("tool_calls"))
++            append("assistant", _assistant_blocks(message, repeat, reasoning_store))
++        elif role == "tool":
++            append(
++                "user",
++                [
++                    {
++                        "type": "tool_result",
++                        "tool_use_id": message.get("tool_call_id"),
++                        "content": _text(message.get("content")),
++                    }
++                ],
++            )
++        else:
++            append("user", _user_blocks(message.get("content")))
++    return "\n\n".join(s for s in system if s), turns
++
++
++def anthropic_cost(model: str, usage: dict[str, Any]) -> float:
++    """Dollars for one call, from its usage and ``PRICES``."""
++    if model not in PRICES:
++        raise KeyError(f"no price for {model!r}; add it to PRICES")
++    price = PRICES[model]
++    fresh = int(usage.get("input_tokens") or 0)
++    written = int(usage.get("cache_creation_input_tokens") or 0)
++    read = int(usage.get("cache_read_input_tokens") or 0)
++    output = int(usage.get("output_tokens") or 0)
++    tier = "base"
++    if "long" in price and fresh + written + read > price["long_prompt"]:
++        tier = "long"
++    per_in, per_out = (p / 1e6 for p in price[tier])
++    return per_in * (fresh + _CACHE_WRITE * written + price["cache_read"] * read) + per_out * output
++
++
++def anthropic_to_chat_completion(
++    response: dict[str, Any],
++    *,
++    model: str,
++    reasoning_store: ReasoningReplayStore | None = None,
++) -> dict[str, Any]:
++    """Render a Messages reply in the ``choices[0].message`` shape.
++
++    ``model`` is the name the request gave, which is the one ``PRICES`` knows.
++    Thinking summaries ride along as ``message["reasoning"]``, where the trace
++    records them; the blocks themselves go to ``reasoning_store``.
++    """
++    # The SDK dumps unset optional fields as nulls, which are not part of the
++    # block as the model wrote it.
++    content = [
++        {k: v for k, v in block.items() if v is not None}
++        for block in response.get("content") or []
++    ]
++    text, reasoning, tool_calls = [], [], []
++    for block in content:
++        kind = block.get("type")
++        if kind == "text":
++            text.append(str(block.get("text") or ""))
++        elif kind == "thinking":
++            reasoning.append(str(block.get("thinking") or ""))
++        elif kind == "tool_use":
++            tool_calls.append(
++                {
++                    "id": block.get("id"),
++                    "type": "function",
++                    "function": {
++                        "name": block.get("name"),
++                        "arguments": json.dumps(block.get("input") or {}),
++                    },
++                }
++            )
++    message: dict[str, Any] = {"role": "assistant", "content": "".join(text)}
++    if tool_calls:
++        message["tool_calls"] = tool_calls
++    if any(reasoning):
++        message["reasoning"] = "\n\n".join(r for r in reasoning if r)
++    if reasoning_store is not None:
++        repeat = 0
++        if not tool_calls:
++            while reasoning_store.items_for(_replay_key(message, repeat)):
++                repeat += 1
++        reasoning_store.record(_replay_key(message, repeat), content)
++    usage = dict(response.get("usage") or {})
++    usage["cost"] = anthropic_cost(model, usage)
++    return {
++        "id": response.get("id"),
++        "model": response.get("model"),
++        "choices": [
++            {
++                "index": 0,
++                "message": message,
++                "finish_reason": _FINISH_REASONS.get(
++                    str(response.get("stop_reason")), "stop"
++                ),
++            }
++        ],
++        "usage": usage,
++    }

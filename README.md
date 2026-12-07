@@ -13,7 +13,9 @@ DojoRat adds to RoboDojo and RoboProbe without forking either:
   The simulator runs from the `robodojo:cuda12.8` image built from RoboDojo; the checkout here
   supplies its task configs and client.
 - `patches/roboprobe/` holds the RoboProbe changes DojoRat needs: an OpenRouter planner entry,
-  and compatibility with the pinned RoboDojo. `scripts/setup.sh` applies them.
+  compatibility with the pinned RoboDojo, and Claude planners (`claude_haiku`,
+  `claude_sonnet`, `claude_opus`) on Anthropic's Messages API, priced from their token usage.
+  `scripts/setup.sh` applies them.
 - `dojorat/` is mounted into the container. `rat_prop.py` places and animates the rat, and
   `rat_task.py` puts it on any task's table; `tasks/` holds the task modules, each extending a
   RoboDojo task (`<task>_rat*.py` extends `<task>` and takes its config and eval layouts);
@@ -50,10 +52,10 @@ git clone <this repo> && cd DojoRat
 scripts/setup.sh
 ```
 
-The scripts read an optional `.env` in the repo root. It can set `OPENROUTER_API_KEY` and three
-absolute paths: `DOJORAT_DATA` for runs and results (default `data/`), `ROBODOJO_ASSETS` for RoboDojo's
-assets (default its own cache in the submodule), and `ANIMASIM` for AnimaSim's Isaac pack
-(default `assets/`, where setup puts it).
+The scripts read an optional `.env` in the repo root. It can set `OPENROUTER_API_KEY`,
+`ANTHROPIC_API_KEY` and three absolute paths: `DOJORAT_DATA` for runs and results (default
+`data/`), `ROBODOJO_ASSETS` for RoboDojo's assets (default its own cache in the submodule), and
+`ANIMASIM` for AnimaSim's Isaac pack (default `assets/`, where setup puts it).
 
 ## Running
 
@@ -62,6 +64,9 @@ The first three commands use the GPU.
 ```
 # One episode on layout 6 with the planner (OPENROUTER_API_KEY in .env or the environment)
 scripts/run_episode.sh general_pickup_rat_c 6 my-run
+
+# The same with Claude Haiku as the planner (ANTHROPIC_API_KEY)
+L3_INSPECT_PLANNER=claude_haiku scripts/run_episode.sh general_pickup_rat_c 6 my-haiku-run
 
 # Several layouts in one simulator process, stopped if API spend reaches $1
 scripts/run_cell.sh general_pickup_rat_c 0,6,7,10,13 my-cell 1.00

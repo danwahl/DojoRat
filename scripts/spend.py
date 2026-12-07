@@ -1,4 +1,4 @@
-"""Sum OpenRouter cost over every L3 transcript under a run's trace dir. Prints dollars."""
+"""Sum API cost (each call's usage.cost) over every L3 transcript under a run's trace dir. Prints dollars."""
 import json
 import pathlib
 import sys

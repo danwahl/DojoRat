@@ -4,7 +4,7 @@
 FROM robodojo:cuda12.8
 SHELL ["/bin/bash", "-lc"]
 RUN source /root/miniconda3/etc/profile.d/conda.sh && conda activate RoboDojo && \
-    python -m pip install --no-cache-dir "h5py==3.14.0" "openai==3.8.0" "pillow==12.3.0" && \
+    python -m pip install --no-cache-dir "h5py==3.14.0" "openai==3.8.0" "anthropic==2.17.0" "pillow==12.3.0" && \
     ln -s /root/miniconda3/envs/RoboDojo /workspace/RoboDojo/.venv && \
     printf '%s\n' 'source /root/miniconda3/etc/profile.d/conda.sh' 'conda activate RoboDojo' \
       > /root/miniconda3/envs/RoboDojo/bin/activate
