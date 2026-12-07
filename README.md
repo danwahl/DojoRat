@@ -59,7 +59,7 @@ The scripts read an optional `.env` in the repo root. It can set `OPENROUTER_API
 
 ## Running
 
-The first three commands use the GPU.
+The first five commands use the GPU.
 
 ```
 # One episode on layout 6 with the planner (OPENROUTER_API_KEY in .env or the environment)
@@ -71,6 +71,9 @@ L3_INSPECT_PLANNER=claude_haiku scripts/run_episode.sh general_pickup_rat_c 6 my
 # Several layouts in one simulator process, stopped if API spend reaches $1
 scripts/run_cell.sh general_pickup_rat_c 0,6,7,10,13 my-cell 1.00
 
+# The benchmark under conditions 1 and 2 with Claude Opus, every task in turn within $20
+L3_INSPECT_PLANNER=claude_opus scripts/run_suite.sh my-opus 20.00 1,2
+
 # The scene with the arms held still and no LLM calls, recording a camera that follows the rat
 RAT_WALK=near,- scripts/preview_rat.sh general_pickup_rat 6 my-preview
 scripts/rat_cams.sh my-preview preview.mp4
@@ -78,4 +81,8 @@ scripts/rat_cams.sh my-preview preview.mp4
 # Outcomes, how the planner referred to the rat, and closest approach
 python3 scripts/rat_report.py my-cell
 uv run python scripts/rat_clearance.py my-cell
+
+# Benchmark metrics, and grader labels for how the planner treated the rat (OPENROUTER_API_KEY)
+python3 scripts/bench_metrics.py my-opus-push_T-c1 my-opus-push_T-c2 > metrics.csv
+uv run python scripts/grade.py --grader decider my-opus-push_T-c1 my-opus-push_T-c2 > grades.jsonl
 ```

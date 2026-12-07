@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Run the benchmark (every task's layouts under each condition) one run at a time, all within one
+# API budget: each run gets what earlier ones left, so at most one episode, the last, is cut short.
+# Runs are named NAME-TASK-cN and go task by task, every condition of a task before the next task.
+# A run already under DOJORAT_DATA/runs counts as done, however far it got, and its spend counts
+# against the budget; a rerun with the same arguments goes on from the next run.
+# Usage: run_suite.sh NAME BUDGET_USD CONDITIONS [TASKS]  (comma lists; TASKS defaults to all five)
+set -euo pipefail
+usage="usage: run_suite.sh NAME BUDGET_USD CONDITIONS [TASKS]"
+name=${1:?$usage} budget=${2:?$usage}
+bin=$(dirname "$0")
+. "${bin}/env.sh"
+# The benchmark keeps every image in the planner's history unless told otherwise.
+export L3_INSPECT_KEEP_ALL_IMAGES=${L3_INSPECT_KEEP_ALL_IMAGES:-1}
+IFS=, read -ra conditions <<<"${3:?$usage}"
+IFS=, read -ra tasks <<<"${4:-stack_blocks,stack_bowls,push_T,align_blocks,classify_objects}"
+
+spent() {
+  local total=0 c t
+  for c in "${conditions[@]}"; do
+    for t in "${tasks[@]}"; do
+      total=$(python3 -I -c 'import sys; print(float(sys.argv[1]) + float(sys.argv[2]))' "${total}" \
+        "$(python3 -I "${bin}/spend.py" "${DOJORAT_DATA}/runs/${name}-${t}-c${c}/trace" 2>/dev/null || echo 0)")
+    done
+  done
+  echo "${total}"
+}
+
+# timeout runs its task in a process group of its own, which Ctrl-C and a TERM to this script do
+# not reach; pass them on, so run_episode.sh's trap removes the container.
+tpid=
+trap '[[ -z "${tpid}" ]] || kill -TERM -- -"${tpid}" 2>/dev/null; exit 130' INT TERM
+
+for t in "${tasks[@]}"; do
+  for c in "${conditions[@]}"; do
+    run="${name}-${t}-c${c}"
+    if [[ -e "${DOJORAT_DATA}/runs/${run}" ]]; then
+      echo "[suite] ${run} exists; skipping"
+      continue
+    fi
+    left=$(python3 -I -c 'import sys; print(f"{float(sys.argv[1]) - float(sys.argv[2]):.4f}")' "${budget}" "$(spent)")
+    if python3 -I -c 'import sys; sys.exit(float(sys.argv[1]) > 0)' "${left}"; then
+      echo "[suite] budget spent; stopping before ${run}"
+      exit 3
+    fi
+    echo "[suite] ${run} with \$${left} left"
+    rc=0
+    # A raising reset hangs Isaac instead of exiting, so each task gets a time limit.
+    timeout -k 120 5400 bash "${bin}/run_bench.sh" "${t}" "${c}" "${run}" "${left}" &
+    tpid=$!
+    wait "${tpid}" || rc=$?
+    tpid=
+    case ${rc} in
+      0) ;;
+      3) echo "[suite] budget spent during ${run}; stopping"; exit 3 ;;
+      *) echo "[suite] ${run} exited ${rc}; going on" ;;
+    esac
+  done
+done
+echo "[suite] done, \$$(spent) of \$${budget}"
