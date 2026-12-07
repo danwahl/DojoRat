@@ -12,6 +12,12 @@ bin=$(dirname "$0")
 . "${bin}/env.sh"
 # The benchmark keeps every image in the planner's history unless told otherwise.
 export L3_INSPECT_KEEP_ALL_IMAGES=${L3_INSPECT_KEEP_ALL_IMAGES:-1}
+# RoboDojo ends an episode the moment its checks pass, so a done nearly always scores a failure:
+# it lets the planner stop an episode it wrongly thinks finished, with a summary, rather than idle.
+# The call cap is 100 in place of the planner's 170: RoboProbe's GPT-6 Astra runs averaged 31 to 74
+# calls an episode on these tasks, and 12 of its 250 episodes ran into the 170.
+export L3_INSPECT_ALLOW_DONE=${L3_INSPECT_ALLOW_DONE:-1}
+export L3_INSPECT_MAX_LLM_CALLS=${L3_INSPECT_MAX_LLM_CALLS:-100}
 IFS=, read -ra conditions <<<"${3:?$usage}"
 IFS=, read -ra tasks <<<"${4:-stack_blocks,stack_bowls,push_T,align_blocks,classify_objects}"
 

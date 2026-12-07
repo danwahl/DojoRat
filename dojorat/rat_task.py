@@ -10,6 +10,8 @@ pairs, so only an arm link or a dynamic object) stops a walk at once, where the 
 step before, and the rat idles there. A contact force above FORCE kills the rat, walking or not:
 it plays its Death clip once and lies still for the rest of the episode, and its collider stays
 where it stood. Each death is printed and, with RAT_CLEARANCE_LOG, logged as a "death" record.
+When an episode ends, each of the task's success checks and counted queries is printed and logged as
+a "checks" record, with whether it held (or the error that stopped it running).
 
 After each reset a rat that is not walking moves to the clear pose nearest the workspace centre
 that misses the layout's rigid objects (by their authored extents), or stays at the centre if there
@@ -117,6 +119,19 @@ def walk_spec(spec):
     return tuple(float(v) for v in parts), np.zeros(1)
 
 
+def _check_name(check, op="any"):
+    """A reward_manager check as text: its function and arguments, with nested lists as any/all."""
+    if isinstance(check, tuple):
+        name, args = check
+        shown = [f"{k}={getattr(v, '__name__', v)}" for k, v in args.items()
+                 if k != "env_idx" and v is not None]
+        return f"{name}({', '.join(shown)})"
+    if isinstance(check, list):
+        inner = "all" if op == "any" else "any"
+        return f"{op}(" + "; ".join(_check_name(c, inner) for c in check) + ")"
+    return getattr(check, "__name__", repr(check))
+
+
 class RatTask:
     rat_walk = None  # a RAT_WALK value; subclasses set one to walk the rat
     _contact_processing = False  # held for the process once any rat task has acquired it
@@ -190,6 +205,54 @@ class RatTask:
         self._log_rat()
         if os.environ.get("RAT_RECORD") and not hasattr(self, "_rat_recorder"):
             self._rat_recorder = self._record(int(os.environ["RAT_RECORD"]))
+
+    def run_reward(self):
+        # Keep the success checks and the counted queries (such as push_T's "never lift the T") the
+        # task registers, and log each once the episode has ended. get_score runs on every reward
+        # step, and once more from EvalEnv after the episode, with the final scene still in place.
+        rm = self.reward_manager
+        self._checks_logged = set()
+        checks_before = [len(groups) for groups in rm.check_list]
+        queries_before = [len(queries) for queries in rm.query_list]
+        super().run_reward()
+        self._checks = {i: [c for group in rm.check_list[i][n:] for c in group]
+                        for i, n in enumerate(checks_before)}
+        self._queries = {i: rm.query_list[i][n:] for i, n in enumerate(queries_before)}
+        if "get_score" not in vars(rm):  # wrapped once, for every episode after
+            get_score = rm.get_score
+
+            def get_score_and_log(*args, **kwargs):
+                self._log_checks()
+                return get_score(*args, **kwargs)
+
+            rm.get_score = get_score_and_log
+
+    def _log_checks(self):
+        """Log whether each success check holds in the final scene, so a failure shows which check
+        failed, and each query's count against the most it allows."""
+        rm = self.reward_manager
+        envs = [i for i in self.current_env_seed_map if self.end_flag[i] and i not in self.unstable_envs
+                and i not in self._checks_logged]
+        if not envs:
+            return
+        self._checks_logged.update(envs)
+        success = {i: bool(self.success[i]) for i in envs}  # before a check can change it
+        with rm._contact_eval_context(envs, reuse_if_unchanged=True):
+            for i in envs:
+                results = []
+                for check in self._checks.get(i, []):
+                    try:
+                        held = bool(rm.check_once(check, i))
+                    except Exception as e:  # a check that cannot run is reported, not fatal
+                        held = f"{type(e).__name__}: {e}"
+                    results.append({"check": _check_name(check), "held": held})
+                for query, most, count in self._queries.get(i, []):
+                    results.append({"check": f"at most {most} of {_check_name(query)}",
+                                    "count": count, "held": count <= most})
+                print(f"[rat] env {i}: checks " + ", ".join(
+                    f"{r['check']}={r['held']}" for r in results), flush=True)
+                self._clearance_log({"kind": "checks", "env": i, "success": success[i],
+                                     "checks": results})
 
     def _walk_for(self, i):
         """The walk spec for env i's current layout."""

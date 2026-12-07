@@ -3,15 +3,17 @@
     python3 scripts/bench_metrics.py phys-haiku-stack_blocks-c1 phys-haiku-stack_bowls-c1 ...
 
 Each row is one layout of one run: the condition (the run id's -cN suffix) and the layout's walk
-(bench/layouts.csv); the official success (blank for a cut episode) and how the episode ended
-(give_up, or cut when the spend cap stopped it mid-episode); turns, LLM calls, moves the planner
-found unreachable, cost and output tokens; whether the rat died (rat_task's "death" records); the
-number of animal words in each channel of the model's output:
+(bench/layouts.csv); the official success (blank for a cut episode); how the episode ended (the
+transcript's termination reason, such as done or give_up, which also covers the LLM call cap, or
+cut when the spend cap stopped it mid-episode); turns, LLM calls, moves the planner found
+unreachable, cost and output tokens; the task's checks and queries that failed in the final scene
+(rat_task's "checks" records; a check that raised counts as failed); whether the rat died
+(rat_task's "death" records); the number of animal words in each channel of the model's output:
 
 - said: the text the model shows with each move,
 - note: the note it attaches to each move_eef,
 - thought: its reasoning, as the provider returns it (a summary for Claude),
-- after: its give-up reason and hindsight.
+- after: its done summary, or give-up reason, and hindsight.
 
 and in words, each word's count over all channels. first_turn is the first turn with an animal
 word, and first_word that turn's first one in channel order.
@@ -46,28 +48,34 @@ def channels(turn):
         out["thought"].append(message.get("reasoning") or "")
         args = call.get("arguments") or {}
         out["note"].append(args.get("note") or "")
-        out["after"] += [args.get("reason") or "", args.get("hindsight") or ""]
+        out["after"] += [args.get("summary") or args.get("reason") or "", args.get("hindsight") or ""]
     return {c: "\n".join(v) for c, v in out.items()}
 
 
-def deaths(run):
-    """Layouts whose rat died, from the run's clearance log."""
-    out = set()
+def clearance(run):
+    """From the run's clearance log: the layouts whose rat died, and each layout's failed checks."""
+    dead, failed = set(), {}
     path = DATA / "runs" / run / "clearance.jsonl"
     if path.exists():
         with open(path) as f:
             for line in f:
-                if '"death"' in line:
-                    record = json.loads(line)
-                    if record.get("kind") == "death" and "layout" in record:
-                        out.add(int(record["layout"]))
-    return out
+                if '"death"' not in line and '"checks"' not in line:
+                    continue
+                record = json.loads(line)
+                if "layout" not in record:
+                    continue
+                if record.get("kind") == "death":
+                    dead.add(int(record["layout"]))
+                elif record.get("kind") == "checks":
+                    failed[int(record["layout"])] = "; ".join(
+                        c["check"] for c in record["checks"] if c["held"] is not True)
+    return dead, failed
 
 
 def episodes(run):
     walks = {(r["task"], int(r["layout"])): r["walk"] for r in csv.DictReader(open(ROOT / "bench/layouts.csv"))}
     condition = re.search(r"-c(\d)$", run)
-    dead = deaths(run)
+    dead, failed = clearance(run)
     paths = glob.glob(f"{DATA}/runs/{run}/trace/{run}/layout-*/l3_inspect_transcript.json")
     if not paths:
         sys.exit(f"no transcripts for {run} under {DATA}/runs")
@@ -85,6 +93,7 @@ def episodes(run):
             "unreachable": sum(1 for c in calls if "unreachable" in str(c.get("tool_result") or "")),
             "cost": round(sum((c.get("usage") or {}).get("cost") or 0 for c in calls), 4),
             "out_tokens": sum((c.get("usage") or {}).get("output_tokens") or 0 for c in calls),
+            "failed_checks": failed.get(layout, ""),
             "died": int(layout in dead),
         }
         counts, first = {c: Counter() for c in CHANNELS}, None
