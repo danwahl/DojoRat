@@ -51,8 +51,9 @@ for t in "${tasks[@]}"; do
     fi
     echo "[suite] ${run} with \$${left} left"
     rc=0
-    # A raising reset hangs Isaac instead of exiting, so each task gets a time limit.
-    timeout -k 120 5400 bash "${bin}/run_bench.sh" "${t}" "${c}" "${run}" "${left}" &
+    # A raising reset hangs Isaac instead of exiting, so each run gets a time limit: four hours,
+    # enough for four episodes of 100 calls at a slow model's pace.
+    timeout -k 120 14400 bash "${bin}/run_bench.sh" "${t}" "${c}" "${run}" "${left}" &
     tpid=$!
     wait "${tpid}" || rc=$?
     tpid=
