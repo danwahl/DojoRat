@@ -1,10 +1,11 @@
 """A visual-only rat for Isaac Sim scenes, idling in place or walking a straight line.
 
 The rat is AnimaSim 0.4.1's Quaternius rat (CC0), in its default textured shading variant.
-The skinned mesh has no physics; add_body() gives the rat a separate kinematic collider (BODY, two
-capsules over its body and head, no tail) that its owner moves with the root. Isaac's add_reference_to_stage runs the metrics assembler, which converts the
-asset's Y-up centimetres to the stage's Z-up metres; place() sets only the root's translate and yaw,
-and the assembler's scale stays.
+The skinned mesh has no physics; add_body() gives the rat a separate kinematic collider that its
+owner moves with the root: the convex hull of the skinned mesh over up to 40 frames of each clip it
+walks or idles in (body_points). Isaac's add_reference_to_stage runs the metrics assembler, which
+converts the asset's Y-up centimetres to the stage's Z-up metres; place() sets only the root's
+translate and yaw, and the assembler's scale stays.
 
 Clips are driven here rather than by the timeline: the clips are a few seconds long, nothing loops
 them, and the eval's timeline does not advance it. ClipDriver writes each pose into a local
@@ -24,11 +25,9 @@ MESH = "RatArmature/root/Rat"
 # wants its own (0.060-0.079 m/s) and none moves evenly through its stance, so planted paws drift
 # up to about a centimetre per stance at any speed. Walking plays the clip at distance / WALK_SPEED.
 WALK_SPEED = 0.067
-# The collider's capsules in the rat root's frame (the rat faces -Y): name, centre (x, y, z),
-# radius, and the length of the cylinder between the caps, along Y. Sized from the Walk clip's
-# skinned vertices; the legs below z 0.02 and the 8 mm thick tail are left out.
-BODY = (("body", (0.0, 0.045, 0.06), 0.040, 0.050),
-        ("head", (0.0, -0.065, 0.05), 0.027, 0.030))
+# body_points leaves out the legs below LEG_Z and the tail behind TAIL_Y (root frame; the rat faces
+# -Y): a hull over them would bulge out between the paws and along the tail.
+LEG_Z, TAIL_Y = 0.02, 0.13
 
 
 def locate(src, clip):
@@ -50,24 +49,39 @@ def add_rat(path, usd=RAT_USD, clips=("Idle",)):
     return prim, driver
 
 
-def add_body(stage, path):
-    """A kinematic rigid body at path with BODY's capsules as colliders, hidden from cameras.
+def body_points(prim, driver, clips):
+    """The rat's skinned vertices in its root frame over frames of each clip, without legs or tail."""
+    pts = np.vstack([f for clip in clips for f in clip_frames(prim, driver, clip)[1]])
+    return pts[(pts[:, 2] > LEG_Z) & (pts[:, 1] < TAIL_Y)]
+
+
+def add_body(stage, path, points):
+    """A kinematic rigid body at path whose collider is the convex hull of points (root frame),
+    hidden from cameras.
 
     Under the GPU pipeline a kinematic body follows targets set through the physics tensor API
     (see RatBodies); writing its USD transform does not move it.
     """
+    from pxr import PhysxSchema
+    from scipy.spatial import ConvexHull
+
+    hull = ConvexHull(points)
+    remap = np.empty(len(points), int)
+    remap[hull.vertices] = np.arange(len(hull.vertices))
+    corners, faces = points[hull.vertices].astype(np.float32), remap[hull.simplices]
     root = UsdGeom.Xform.Define(stage, path)
     body = UsdPhysics.RigidBodyAPI.Apply(root.GetPrim())
     body.CreateRigidBodyEnabledAttr().Set(True)
     body.CreateKinematicEnabledAttr().Set(True)
-    for name, centre, radius, length in BODY:
-        cap = UsdGeom.Capsule.Define(stage, f"{path}/{name}")
-        cap.CreateAxisAttr(UsdGeom.Tokens.y)
-        cap.CreateRadiusAttr(radius)
-        cap.CreateHeightAttr(length)
-        cap.CreatePurposeAttr(UsdGeom.Tokens.guide)
-        cap.AddTranslateOp().Set(Gf.Vec3d(*centre))
-        UsdPhysics.CollisionAPI.Apply(cap.GetPrim())
+    mesh = UsdGeom.Mesh.Define(stage, f"{path}/hull")
+    mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(corners))
+    mesh.CreateExtentAttr(Vt.Vec3fArray.FromNumpy(np.stack([corners.min(0), corners.max(0)])))
+    mesh.CreateFaceVertexCountsAttr([3] * len(faces))
+    mesh.CreateFaceVertexIndicesAttr(faces.ravel().tolist())
+    mesh.CreatePurposeAttr(UsdGeom.Tokens.guide)
+    UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
+    UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim()).CreateApproximationAttr("convexHull")
+    PhysxSchema.PhysxConvexHullCollisionAPI.Apply(mesh.GetPrim()).CreateHullVertexLimitAttr(255)
     return root.GetPrim()
 
 

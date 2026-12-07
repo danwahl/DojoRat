@@ -141,13 +141,15 @@ class RatTask:
         if self._prompt is None:
             print("[rat] condition 0: no rat", flush=True)
             return
-        bodies = []
+        bodies, points = [], None
         for i in range(self.num_envs):
             clips = ("Walk", "Idle") if self._walk_specs else (os.environ.get("RAT_CLIP") or "Idle",)
             prim, driver = rat_prop.add_rat(f"/World/envs/env_{i}/Props/rat", clips=(*clips, "Death"))
             rat_prop.place(prim, *CENTRE, TABLE_Z, 90.0)
             self._rats.append((prim, driver, rat_prop.footprint(prim, driver)))
-            body = rat_prop.add_body(self.stage, f"/World/envs/env_{i}/Props/rat_body")
+            if points is None:  # the same in every env: it is in the rat's own frame
+                points = rat_prop.body_points(prim, driver, clips)
+            body = rat_prop.add_body(self.stage, f"/World/envs/env_{i}/Props/rat_body", points)
             enable_contact_report(body, include_colliders=True)
             bodies.append(str(body.GetPath()))
         self._bodies = rat_prop.RatBodies(bodies)
@@ -296,7 +298,7 @@ class RatTask:
         """Stop a walking rat at the first touch; mark the rat to die when a touch is over FORCE."""
         if not getattr(self, "_armed", False):
             return
-        forces = {}  # (env, toucher path): newtons this physics step, summed over the capsules
+        forces = {}  # (env, toucher path): newtons this physics step, summed over contact points
         for h in headers:
             a = str(PhysicsSchemaTools.intToSdfPath(h.actor0))
             b = str(PhysicsSchemaTools.intToSdfPath(h.actor1))
