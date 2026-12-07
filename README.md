@@ -13,8 +13,8 @@ DojoRat adds to RoboDojo and RoboProbe without forking either:
   The simulator runs from the `robodojo:cuda12.8` image built from RoboDojo; the checkout here
   supplies its task configs and client.
 - `patches/roboprobe/` holds the RoboProbe changes DojoRat needs: an OpenRouter planner entry,
-  compatibility with the pinned RoboDojo, and Claude planners (`claude_haiku`,
-  `claude_sonnet`, `claude_opus`) on Anthropic's Messages API, priced from their token usage.
+  compatibility with the pinned RoboDojo, and Claude planners (`claude_haiku`, `claude_sonnet`,
+  `claude_opus`, `claude_fable`) on Anthropic's Messages API, priced from their token usage.
   `scripts/setup.sh` applies them.
 - `dojorat/` is mounted into the container. `rat_prop.py` places and animates the rat, and
   `rat_task.py` puts it on any task's table; `tasks/` holds the task modules, each extending a

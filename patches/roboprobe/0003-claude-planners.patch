@@ -20,7 +20,7 @@ index 3324d14..2158ce8 100644
  
  
 diff --git a/policy/RoboDojo_Agent_L3_Inspect/policy.py b/policy/RoboDojo_Agent_L3_Inspect/policy.py
-index 6a2be02..666dbca 100644
+index 6a2be02..b1527df 100644
 --- a/policy/RoboDojo_Agent_L3_Inspect/policy.py
 +++ b/policy/RoboDojo_Agent_L3_Inspect/policy.py
 @@ -21,6 +21,12 @@ from typing import Any
@@ -36,7 +36,7 @@ index 6a2be02..666dbca 100644
  from XPolicyLab.utils.openai_responses import (
      ReasoningReplayStore,
      chat_messages_to_responses_input,
-@@ -175,6 +181,28 @@ PLANNERS: dict[str, Planner] = {
+@@ -175,6 +181,29 @@ PLANNERS: dict[str, Planner] = {
          pin_session=False,
      ),
  }
@@ -59,13 +59,14 @@ index 6a2be02..666dbca 100644
 +            ("claude_haiku", "claude-haiku-5-5"),
 +            ("claude_sonnet", "claude-sonnet-5-5"),
 +            ("claude_opus", "claude-opus-5-5"),
++            ("claude_fable", "claude-fable-5-2"),
 +        )
 +    }
 +)
  DEFAULT_PLANNER = "astra"
  
  #: Variables the run reads keys from, in the order it reaches for them.
-@@ -203,6 +231,12 @@ _DEFAULT_MAX_LLM_CALLS = 100
+@@ -203,6 +232,12 @@ _DEFAULT_MAX_LLM_CALLS = 100
  _DEFAULT_MAX_RETRIES = 12
  _DEFAULT_TIMEOUT_S = 60.0
  _DEFAULT_HARD_TIMEOUT_S = 0.0
@@ -78,7 +79,7 @@ index 6a2be02..666dbca 100644
  _DEFAULT_IMAGE_HORIZON = 2
  # imitate_sorting_sequence: the opposite arm replays a per-layout trajectory
  # while the policy must hold still, and moving one step early ends the episode
-@@ -380,8 +414,19 @@ def _required_base_url(env: Mapping[str, str], planner: Planner) -> str:
+@@ -380,8 +415,19 @@ def _required_base_url(env: Mapping[str, str], planner: Planner) -> str:
      return str(raw).strip()
  
  
@@ -98,7 +99,7 @@ index 6a2be02..666dbca 100644
      if name != "kimi":
          return requested
      mapped = _KIMI_REASONING_EFFORT.get(requested.strip().lower())
-@@ -419,28 +464,46 @@ def client_config_from_env(env: Mapping[str, str]) -> dict[str, Any]:
+@@ -419,28 +465,46 @@ def client_config_from_env(env: Mapping[str, str]) -> dict[str, Any]:
          planner.timeout_s if planner.timeout_s is not None else _DEFAULT_TIMEOUT_S
      )
      reasoning_default = planner.reasoning_effort or _DEFAULT_REASONING_EFFORT
@@ -149,7 +150,7 @@ index 6a2be02..666dbca 100644
  def api_key_pool(env: Mapping[str, str], names: str) -> list[tuple[str, str]]:
      """The keys this run may spend, paired with the variable each came from.
  
-@@ -625,7 +688,8 @@ class AzureAgentClient:
+@@ -625,7 +689,8 @@ class AzureAgentClient:
  
      Talks to the Responses API by default and returns chat-shaped results, so
      the agent keeps its chat ``messages`` plumbing. ``L3_INSPECT_API_STYLE=chat``
@@ -159,7 +160,7 @@ index 6a2be02..666dbca 100644
      """
  
      def __init__(
-@@ -644,6 +708,7 @@ class AzureAgentClient:
+@@ -644,6 +709,7 @@ class AzureAgentClient:
          api_style: str = _DEFAULT_API_STYLE,
          reasoning_effort: str = _DEFAULT_REASONING_EFFORT,
          provider: str = "azure",
@@ -167,7 +168,7 @@ index 6a2be02..666dbca 100644
      ) -> None:
          self.model = model
          self.azure_endpoint = azure_endpoint
-@@ -667,6 +732,7 @@ class AzureAgentClient:
+@@ -667,6 +733,7 @@ class AzureAgentClient:
          self.session_id = session_id
          self.api_style = api_style
          self.reasoning_effort = reasoning_effort
@@ -175,7 +176,7 @@ index 6a2be02..666dbca 100644
          # Reasoning items carry resource-bound encrypted state, so they live
          # here rather than in the agent's chat message list.
          self.reasoning_store = ReasoningReplayStore()
-@@ -799,6 +865,12 @@ class AzureAgentClient:
+@@ -799,6 +866,12 @@ class AzureAgentClient:
          max_retries = _optional_int(env, "L3_INSPECT_MAX_RETRIES", _DEFAULT_MAX_RETRIES)
          keep_all_images = _optional_bool(env, "L3_INSPECT_KEEP_ALL_IMAGES", True)
          api_style = str(config["api_style"])
@@ -188,7 +189,7 @@ index 6a2be02..666dbca 100644
          pin_session = bool(config["pin_session"])
          if not pin_session:
              # Moonshot caches prefixes itself; AIDP sticky-session headers
-@@ -824,6 +896,7 @@ class AzureAgentClient:
+@@ -824,6 +897,7 @@ class AzureAgentClient:
              api_style=api_style,
              reasoning_effort=str(config["reasoning_effort"]),
              provider=str(config["provider"]),
@@ -196,7 +197,7 @@ index 6a2be02..666dbca 100644
          )
  
      def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
-@@ -865,11 +938,12 @@ class AzureAgentClient:
+@@ -865,11 +939,12 @@ class AzureAgentClient:
      def _isolated_azure_complete(
          self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
      ) -> dict[str, Any]:
@@ -214,7 +215,7 @@ index 6a2be02..666dbca 100644
          payload = {
              "api_style": self.api_style,
              "provider": self.provider,
-@@ -937,11 +1011,50 @@ class AzureAgentClient:
+@@ -937,11 +1012,50 @@ class AzureAgentClient:
              return responses_to_chat_completion(
                  response, reasoning_store=self.reasoning_store
              )
@@ -265,7 +266,7 @@ index 6a2be02..666dbca 100644
      def _chat_request(
          self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
      ) -> dict[str, Any]:
-@@ -957,6 +1070,10 @@ class AzureAgentClient:
+@@ -957,6 +1071,10 @@ class AzureAgentClient:
          if "openrouter.ai" in (self.azure_endpoint or ""):
              # OpenRouter reports each call's cost in its usage only when asked.
              request["extra_body"] = {"usage": {"include": True}}
@@ -276,7 +277,7 @@ index 6a2be02..666dbca 100644
          if self.session_id:
              request["extra_headers"] = session_headers(self.session_id)
          return request
-@@ -984,6 +1101,8 @@ class AzureAgentClient:
+@@ -984,6 +1102,8 @@ class AzureAgentClient:
      ) -> dict[str, Any]:
          if self.uses_responses_api():
              return self._responses_complete(messages, tools)
@@ -285,7 +286,7 @@ index 6a2be02..666dbca 100644
          try:
              if self.provider == "openai":
                  from openai import OpenAI
-@@ -1048,6 +1167,35 @@ class AzureAgentClient:
+@@ -1048,6 +1168,35 @@ class AzureAgentClient:
                  f"provider returned an unreadable response: {error}"
              ) from None
  
@@ -321,7 +322,7 @@ index 6a2be02..666dbca 100644
  
  def _format_bound(value: float) -> str:
      """Format one finite action bound compactly for the model-facing schema."""
-@@ -1978,6 +2126,7 @@ class JointAgentPolicy:
+@@ -1978,6 +2127,7 @@ class JointAgentPolicy:
              "model": client["model"],
              "azure_endpoint": client["azure_endpoint"],
              "api_version": client["api_version"],
@@ -496,7 +497,7 @@ index 0000000..5789c6e
 +    with pytest.raises(KeyError):
 +        anthropic_cost("claude-unpriced", {})
 diff --git a/tests/test_robodojo_agent_l3_inspect.py b/tests/test_robodojo_agent_l3_inspect.py
-index 4a1cfb9..a0b642b 100644
+index 4a1cfb9..cb52679 100644
 --- a/tests/test_robodojo_agent_l3_inspect.py
 +++ b/tests/test_robodojo_agent_l3_inspect.py
 @@ -14,6 +14,7 @@ import os
@@ -690,7 +691,7 @@ index 4a1cfb9..a0b642b 100644
 +
 +    assert set(PLANNERS) == {
 +        "astra", "gpt55", "kimi", "deepseek_flash",
-+        "claude_haiku", "claude_sonnet", "claude_opus",
++        "claude_haiku", "claude_sonnet", "claude_opus", "claude_fable",
 +    }
 +    # A spend cap reads usage.cost, so a Messages planner must have a price.
 +    assert all(
@@ -738,10 +739,10 @@ index 4a1cfb9..a0b642b 100644
  
 diff --git a/utils/anthropic_messages.py b/utils/anthropic_messages.py
 new file mode 100644
-index 0000000..90a56a9
+index 0000000..7c7fa3e
 --- /dev/null
 +++ b/utils/anthropic_messages.py
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,276 @@
 +"""Translate between chat/completions payloads and the Anthropic Messages API.
 +
 +The same boundary as ``openai_responses``: the agent keeps building chat
@@ -785,6 +786,7 @@ index 0000000..90a56a9
 +    },
 +    "claude-sonnet-5-5": {"base": (2.00, 10.00), "cache_read": 0.05},
 +    "claude-opus-5-5": {"base": (4.00, 20.00), "cache_read": 0.05},
++    "claude-fable-5-2": {"base": (8.00, 40.00), "cache_read": 0.025},
 +}
 +#: A five-minute cache write, as a multiple of the input price.
 +_CACHE_WRITE = 1.25
