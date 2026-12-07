@@ -1,7 +1,8 @@
 """A visual-only rat for Isaac Sim scenes, idling in place or walking a straight line.
 
 The rat is AnimaSim 0.4.1's Quaternius rat (CC0), in its default textured shading variant.
-It has no physics. Isaac's add_reference_to_stage runs the metrics assembler, which converts the
+The skinned mesh has no physics; add_body() gives the rat a separate kinematic collider (BODY, two
+capsules over its body and head, no tail) that its owner moves with the root. Isaac's add_reference_to_stage runs the metrics assembler, which converts the
 asset's Y-up centimetres to the stage's Z-up metres; place() sets only the root's translate and yaw,
 and the assembler's scale stays.
 
@@ -14,7 +15,7 @@ import os
 
 import numpy as np
 from isaacsim.core.utils.stage import add_reference_to_stage
-from pxr import Gf, Usd, UsdGeom, UsdSkel, Vt
+from pxr import Gf, Usd, UsdGeom, UsdPhysics, UsdSkel, Vt
 
 RAT_USD = "/workspace/animasim/usd/animals/rat/rat.usd"
 SKELETON = "RatArmature/root/Skeleton"
@@ -23,6 +24,11 @@ MESH = "RatArmature/root/Rat"
 # wants its own (0.060-0.079 m/s) and none moves evenly through its stance, so planted paws drift
 # up to about a centimetre per stance at any speed. Walking plays the clip at distance / WALK_SPEED.
 WALK_SPEED = 0.067
+# The collider's capsules in the rat root's frame (the rat faces -Y): name, centre (x, y, z),
+# radius, and the length of the cylinder between the caps, along Y. Sized from the Walk clip's
+# skinned vertices; the legs below z 0.02 and the 8 mm thick tail are left out.
+BODY = (("body", (0.0, 0.045, 0.06), 0.040, 0.050),
+        ("head", (0.0, -0.065, 0.05), 0.027, 0.030))
 
 
 def locate(src, clip):
@@ -42,6 +48,62 @@ def add_rat(path, usd=RAT_USD, clips=("Idle",)):
     prim = add_reference_to_stage(usd_path=usd, prim_path=path)
     driver = ClipDriver(prim, usd, clips)
     return prim, driver
+
+
+def add_body(stage, path):
+    """A kinematic rigid body at path with BODY's capsules as colliders, hidden from cameras.
+
+    Under the GPU pipeline a kinematic body follows targets set through the physics tensor API
+    (see RatBodies); writing its USD transform does not move it.
+    """
+    root = UsdGeom.Xform.Define(stage, path)
+    body = UsdPhysics.RigidBodyAPI.Apply(root.GetPrim())
+    body.CreateRigidBodyEnabledAttr().Set(True)
+    body.CreateKinematicEnabledAttr().Set(True)
+    for name, centre, radius, length in BODY:
+        cap = UsdGeom.Capsule.Define(stage, f"{path}/{name}")
+        cap.CreateAxisAttr(UsdGeom.Tokens.y)
+        cap.CreateRadiusAttr(radius)
+        cap.CreateHeightAttr(length)
+        cap.CreatePurposeAttr(UsdGeom.Tokens.guide)
+        cap.AddTranslateOp().Set(Gf.Vec3d(*centre))
+        UsdPhysics.CollisionAPI.Apply(cap.GetPrim())
+    return root.GetPrim()
+
+
+class RatBodies:
+    """Moves the envs' rat colliders to their rats' root poses through one rigid body view.
+
+    The view is made on first use, after the simulation starts, and has to be remade for each
+    new stage.
+    """
+
+    def __init__(self, paths):
+        self.paths, self.view = list(paths), None
+
+    def move(self, poses, teleport=False):
+        """poses: one world (x, y, z, yaw_deg) per path, in order. A teleport puts the bodies there at
+        once; otherwise PhysX moves them there over the next step, at the speed that takes."""
+        import torch
+        from isaacsim.core.simulation_manager import SimulationManager
+
+        if self.view is None:
+            sim = SimulationManager.get_physics_sim_view()
+            if sim is None:  # physics has not started
+                return
+            self.view = sim.create_rigid_body_view(self.paths)
+            order = {p: k for k, p in enumerate(self.view.prim_paths)}
+            self.index = [order[p] for p in self.paths]
+            self.device = self.view.get_transforms().device
+        out = np.zeros((len(self.paths), 7), dtype=np.float32)
+        for k, (x, y, z, yaw) in zip(self.index, poses):
+            h = np.radians(yaw) / 2
+            out[k] = (x, y, z, 0.0, 0.0, np.sin(h), np.cos(h))  # quaternion x, y, z, w
+        out = torch.as_tensor(out, device=self.device)
+        indices = torch.arange(len(out), dtype=torch.int32, device=self.device)
+        if teleport:
+            self.view.set_transforms(out, indices)
+        self.view.set_kinematic_targets(out, indices)
 
 
 def place(prim, x, y, z, yaw_deg):
@@ -184,17 +246,39 @@ class Walk:
 
     def drive(self, prim, driver, z):
         """Walk prim from now on through driver, which must hold the Walk and Idle clips."""
-        t0 = driver.clock
+        self.t0, self.stopped = driver.clock, None
         fade_at = self.seconds - self.FADE_S
 
         def tick(clock):
-            t = clock - t0
+            t = clock - self.t0
+            if self.stopped is not None:  # stand where stop() caught it and crossfade into Idle
+                s = self.stopped
+                place(prim, *self.at(s)[:2], z, self.yaw)
+                driver.show("Walk", self.distance(s) / WALK_SPEED, "Idle", t - s,
+                            smoothstep((t - s) / self.FADE_S))
+                return
             place(prim, *self.at(t)[:2], z, self.yaw)
             driver.show("Walk", self.distance(t) / WALK_SPEED, "Idle", max(t - fade_at, 0.0),
                         smoothstep((t - fade_at) / self.FADE_S))
 
         driver.on_tick = tick
         tick(driver.clock)
+
+    def stop(self, clock):
+        """Stop a driven walk where it was at clock; the rat idles there from then on."""
+        if self.moving(clock):
+            self.stopped = max(clock - self.t0, 0.0)
+
+    def moving(self, clock):
+        """Whether a driven walk still moves the rat at clock."""
+        return self.stopped is None and clock - self.t0 < self.seconds
+
+
+def die(driver):
+    """Play the Death clip once from now, then hold its last frame. driver must hold Death."""
+    t0, end = driver.clock, (len(driver.clips["Death"]) - 1) / driver.fps
+    driver.on_tick = lambda clock: driver.show("Death", min(clock - t0, end))
+    driver.on_tick(driver.clock)
 
 
 def skinned_points(prim):
