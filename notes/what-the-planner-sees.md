@@ -1,6 +1,8 @@
 # What DeepSeek sees in general_pickup_rat (layout 0, framing D)
 
-Taken from run ds-gpr-l0-try4. Every turn is one chat request: the system message, the
+Taken from run ds-gpr-l0-try4.
+The task modules and recipes it used are gone, and the rat has since gained a collider; check out
+commit b4e82f6 to rerun it. Every turn is one chat request: the system message, the
 goal message, then the recent observations and the model's earlier tool calls.
 
 ## 1. System message

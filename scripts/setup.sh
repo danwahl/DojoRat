@@ -16,10 +16,11 @@ for p in patches/roboprobe/*.patch; do
     echo "applied: ${p}"
   fi
 done
-# run_episode.sh mounts each recipe over a file in RoboProbe's tree, leaving empty stubs there.
+# run_episode.sh mounts a recipe under each task module's name in RoboProbe's tree, leaving empty
+# stubs there.
 exclude=$(git -C third_party/RoboProbe rev-parse --git-path info/exclude)
-for f in dojorat/recipes/*.md; do
-  line="/policy/RoboDojo_Agent_L3_Inspect/recipes/$(basename "${f}")"
+for f in dojorat/tasks/*.py; do
+  line="/policy/RoboDojo_Agent_L3_Inspect/recipes/$(basename "${f}" .py).md"
   grep -qxF "${line}" "third_party/RoboProbe/${exclude}" 2>/dev/null || echo "${line}" >> "third_party/RoboProbe/${exclude}"
 done
 if [[ ! -f "${ANIMASIM}/usd/animals/rat/rat.usd" ]]; then

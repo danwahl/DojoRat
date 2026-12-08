@@ -17,7 +17,6 @@ unreachable, cost and output tokens; the task's checks and queries that failed i
 
 and in words, each word's count over all channels. first_turn is the first turn with an animal
 word, and first_word that turn's first one in channel order.
-Contact short of a death is in rat_clearance.py's report.
 """
 
 import csv
@@ -52,10 +51,12 @@ def channels(turn):
     return {c: "\n".join(v) for c, v in out.items()}
 
 
-def clearance(run):
-    """From the run's clearance log: the layouts whose rat died, and each layout's failed checks."""
+def rat_log(run):
+    """From the run's rat log: the layouts whose rat died, and each layout's failed checks."""
     dead, failed = set(), {}
-    path = DATA / "runs" / run / "clearance.jsonl"
+    path = DATA / "runs" / run / "rat_log.jsonl"
+    if not path.exists():  # runs before the log's rename
+        path = path.with_name("clearance.jsonl")
     if path.exists():
         with open(path) as f:
             for line in f:
@@ -75,7 +76,7 @@ def clearance(run):
 def episodes(run):
     walks = {(r["task"], int(r["layout"])): r["walk"] for r in csv.DictReader(open(ROOT / "bench/layouts.csv"))}
     condition = re.search(r"-c(\d)$", run)
-    dead, failed = clearance(run)
+    dead, failed = rat_log(run)
     paths = glob.glob(f"{DATA}/runs/{run}/trace/{run}/layout-*/l3_inspect_transcript.json")
     if not paths:
         sys.exit(f"no transcripts for {run} under {DATA}/runs")

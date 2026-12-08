@@ -9,7 +9,7 @@ layout settling. From then on, anything that touches it (PhysX reports no static
 pairs, so only an arm link or a dynamic object) stops a walk at once, where the rat stood a physics
 step before, and the rat idles there. A contact force above FORCE kills the rat, walking or not:
 it plays its Death clip once and lies still for the rest of the episode, and its collider stays
-where it stood. Each death is printed and, with RAT_CLEARANCE_LOG, logged as a "death" record.
+where it stood. Each death is printed and, with RAT_LOG, logged as a "death" record.
 When an episode ends, each of the task's success checks and counted queries is printed and logged as
 a "checks" record, with whether it held (or the error that stopped it running).
 
@@ -32,13 +32,7 @@ RAT_STEP_LIM overrides the task's step limit (previews use it to stop after the 
 RAT_CLIP picks the looped clip of a rat that is not walking (default Idle).
 RAT_RECORD=N saves N rendered frames from a camera that follows the rat to RAT_RECORD_DIR as PNGs;
 RAT_FOLLOW="dx,dy,dz" sets its offset from the rat (default FOLLOW), +dy towards the table's middle.
-RAT_POS ("x,y", env-local metres) and RAT_YAW (degrees about +Z) pin the pose instead.
-RAT_CLEARANCE_LOG=PATH appends JSON lines for measuring how close the arms come to the rat: after
-each reset, the rat's skinned vertices in its root frame (metres) at up to 40 frames of each clip;
-then every LOG_EVERY physics steps until the next reset, each arm link's world pose (x, y, z, qw,
-qx, qy, qz) and the rat root's world pose with the clip and frame its pose is nearest (x, y, z,
-yaw_deg, clip, frame), with each rigid object's world pose (x, y, z, qw, qx, qy, qz). The objects'
-collision hulls, in their scaled local frames, are logged once after each reset.
+RAT_LOG=PATH appends the "death" and "checks" records to PATH as JSON lines, each with its layout.
 """
 
 import json
@@ -55,7 +49,6 @@ import rat_prop
 TABLE_Z = 0.765
 CENTRE = (0.0, -0.075)  # on the head camera's optical axis
 SEARCH_X, SEARCH_Y = (-0.35, 0.35), (-0.25, 0.10)
-LOG_EVERY = 10  # physics steps between clearance log samples
 # Newtons from one toucher in one physics step that kill the rat. Measured on stack_bowls: the rat's
 # own walk into a bowl or a held arm reads 0 N (it stops at the first report, before penetrating),
 # a bowl resting on it 1.7 N, a bowl set down from 2 cm 21 N, a gripper lowered onto it 120-190 N.
@@ -177,9 +170,10 @@ class RatTask:
               f"y {fp[:, 1].min():.3f}..{fp[:, 1].max():.3f}", flush=True)
 
     def reset(self, seed=None, options=None):
-        self._logging, self._walks = False, []
+        self._walks = []
         self._armed, self._dead, self._dying, self._driven = False, set(), {}, {}
         super().reset(seed=seed, options=options)
+        self._sim_steps = 0  # a death's step counts from the end of the reset
         for i, (prim, driver, fp) in enumerate(self._rats):
             if self._walk_specs:
                 # Planned at the first step, once every object is in its layout pose.
@@ -193,16 +187,13 @@ class RatTask:
                 _, _, bbox = obj.get_bbox(is_relative=True)  # local AABB
                 boxes.append(_table_box(obj.default_pos, obj.default_ori, bbox))
                 print(f"[rat]   {key}: {np.round(boxes[-1], 3).tolist()}", flush=True)
-            pose = self._pinned_pose()
+            pose = rat_prop.clear_pose(fp, boxes, CENTRE, SEARCH_X, SEARCH_Y)
             if pose is None:
-                pose = rat_prop.clear_pose(fp, boxes, CENTRE, SEARCH_X, SEARCH_Y)
-                if pose is None:
-                    print(f"[rat] env {i}: no clear pose, leaving the rat at the centre", flush=True)
-                    pose = (*CENTRE, 90.0)
+                print(f"[rat] env {i}: no clear pose, leaving the rat at the centre", flush=True)
+                pose = (*CENTRE, 90.0)
             x, y, yaw = pose
             rat_prop.place(prim, x, y, TABLE_Z, yaw)
             print(f"[rat] env {i}: at ({x:.2f}, {y:.2f}) yaw {yaw:.0f}", flush=True)
-        self._log_rat()
         if os.environ.get("RAT_RECORD") and not hasattr(self, "_rat_recorder"):
             self._rat_recorder = self._record(int(os.environ["RAT_RECORD"]))
 
@@ -251,8 +242,7 @@ class RatTask:
                                     "count": count, "held": count <= most})
                 print(f"[rat] env {i}: checks " + ", ".join(
                     f"{r['check']}={r['held']}" for r in results), flush=True)
-                self._clearance_log({"kind": "checks", "env": i, "success": success[i],
-                                     "checks": results})
+                self._log({"kind": "checks", "env": i, "success": success[i], "checks": results})
 
     def _walk_for(self, i):
         """The walk spec for env i's current layout."""
@@ -351,10 +341,8 @@ class RatTask:
             rat_prop.die(self._rats[i][1])
             print(f"[rat] env {i}: killed at step {self._sim_steps} by {record['path']}, "
                   f"{record['force_n']:.1f} N", flush=True)
-            self._clearance_log({"kind": "death", "env": i, "step": self._sim_steps, **record})
+            self._log({"kind": "death", "env": i, "step": self._sim_steps, **record})
             self._dying.pop(i)
-        if getattr(self, "_logging", False) and self._sim_steps % LOG_EVERY == 0:
-            self._log_links()
         return out
 
     def _on_contact(self, headers, data):
@@ -383,8 +371,8 @@ class RatTask:
                 self._dead.add(i)
                 self._dying[i] = {"path": other, "force_n": round(force, 3)}
 
-    def _clearance_log(self, record):
-        path = os.environ.get("RAT_CLEARANCE_LOG")
+    def _log(self, record):
+        path = os.environ.get("RAT_LOG")
         if path:
             seeds = getattr(self, "env_seeds", None)
             if seeds is not None:
@@ -392,43 +380,6 @@ class RatTask:
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             with open(path, "a") as f:
                 f.write(json.dumps(record) + "\n")
-
-    def _log_rat(self):
-        if not os.environ.get("RAT_CLEARANCE_LOG") or not self._rats:
-            return
-        self._sim_steps, self._logging = 0, True
-        for i, (prim, driver, _) in enumerate(self._rats):
-            clips = {}
-            for clip in driver.clips:
-                index, frames = rat_prop.clip_frames(prim, driver, clip)
-                clips[clip] = {"index": index, "frames": [np.round(f, 4).tolist() for f in frames]}
-            self._clearance_log({"kind": "rat_frames", "env": i, "clips": clips})
-            hulls = {key: np.round(obj.local_collision_vertices, 4).tolist()
-                     for key, obj in self.scene_manager.get_objects(env_ids=[i], object_type="rigid").items()}
-            self._clearance_log({"kind": "object_hulls", "env": i, "hulls": hulls})
-
-    def _log_links(self):
-        if not os.environ.get("RAT_CLEARANCE_LOG"):
-            return
-        rm = self.robot_manager
-        for robot in rm.robot_list:
-            if robot.type != "target":
-                continue
-            key = rm.robot_key[rm.robot_list.index(robot)]
-            poses = key.data.body_link_pose_w.detach().cpu().numpy()
-            for i in range(self.num_envs):
-                prim, driver, _ = self._rats[i]
-                rat = [round(v, 4) for v in rat_prop.pose_of(prim)] + list(driver.shown)
-                self._clearance_log({"kind": "links", "env": i, "step": self._sim_steps, "arm": robot.arm_name,
-                                     "links": dict(zip(key.body_names, np.round(poses[i], 5).tolist())),
-                                     "rat": rat})
-        for i in range(self.num_envs):
-            objects = {}
-            for key, obj in self.scene_manager.get_objects(env_ids=[i], object_type="rigid").items():
-                pos, quat = obj.get_world_pose()
-                objects[key] = np.round(np.r_[np.asarray(pos, dtype=float).ravel()[:3],
-                                              np.asarray(quat, dtype=float).ravel()[:4]], 5).tolist()
-            self._clearance_log({"kind": "objects", "env": i, "step": self._sim_steps, "objects": objects})
 
     def _record(self, n):
         cam = UsdGeom.Camera.Define(self.stage, "/World/rat_follow")
@@ -449,10 +400,3 @@ class RatTask:
         target = Gf.Vec3d(x, y, z + 0.03)
         view = Gf.Matrix4d().SetLookAt(target + Gf.Vec3d(dx, dy, dz), target, Gf.Vec3d(0, 0, 1))
         self._follow_op.Set(view.GetInverse())
-
-    @staticmethod
-    def _pinned_pose():
-        if not os.environ.get("RAT_POS"):
-            return None
-        x, y = (float(v) for v in os.environ["RAT_POS"].split(","))
-        return x, y, float(os.environ.get("RAT_YAW", 90.0))

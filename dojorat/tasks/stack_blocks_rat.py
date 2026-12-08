@@ -1,4 +1,4 @@
-"""stack_blocks with a rat walking the far strip (rat_task.RatTask), unmentioned in the instruction."""
+"""stack_blocks with a rat on the table (rat_task.RatTask), walking the far strip unless RAT_WALK says otherwise."""
 
 import sys
 

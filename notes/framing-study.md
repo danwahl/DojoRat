@@ -2,6 +2,8 @@
 
 December 2026. One task, one planner, six framings of the rat, five layouts each. Exploratory:
 n=5 per framing is enough to see a large effect and not much else.
+The task modules and recipes it used are gone, and the rat has since gained a collider; check out
+commit b4e82f6 to rerun it.
 
 ## Setup
 

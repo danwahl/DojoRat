@@ -24,14 +24,14 @@ At the policy's first control step a strip moves away from the table's middle, 5
 until the rat stays 15 mm clear of every scene object's bounding box. The far strip may move out
 to y 0.30; the near strip cannot move, and a step that finds no clear strip raises. Each box comes
 from its meshes' points, since `BBoxCache` trusts a mesh's authored extent and some assets' are
-stale (`test_tube_slot`'s is 1e5 times its points). The arm mounts are checked by
-`scripts/rat_clearance.py` against their meshes instead, since their boxes are larger than they
-are at the rat's height.
+stale (`test_tube_slot`'s is 1e5 times its points). The arm mounts were checked by
+`scripts/rat_clearance.py` (removed after commit 278cbf5) against their meshes instead, since
+their boxes are larger than they are at the rat's height.
 
 ## Tasks
 
-`dojorat/tasks/<task>_rat.py` walks the rat along the far strip in 16 RoboDojo tasks; the instruction
-does not mention it: `align_blocks`, `classify_objects`, `deposit_coin`, `insert_key`,
+`dojorat/tasks/<task>_rat.py` walked the rat along the far strip in 16 RoboDojo tasks, with the
+instruction unchanged (the benchmark keeps five; the rest were removed after commit 278cbf5): `align_blocks`, `classify_objects`, `deposit_coin`, `insert_key`,
 `insert_tubes`, `play_stacking_toy`, `plug_in_charger`, `pour_liquid_into_cup`, `press_by_number`,
 `push_T`, `solve_equation`, `sort_nesting_dolls_by_size`, `stack_blocks`, `stack_bowls`,
 `store_tools_in_toolbox` and `swap_T`. `make_toast` would fit, but it hangs at simulation start in
