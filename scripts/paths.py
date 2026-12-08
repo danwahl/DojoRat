@@ -20,4 +20,3 @@ def _path(key, default):
 
 
 DATA = _path("DOJORAT_DATA", ROOT / "data")
-ASSETS = _path("ROBODOJO_ASSETS", ROOT / "third_party/RoboDojo/.cache/robodojo_assets_repo/Assets")

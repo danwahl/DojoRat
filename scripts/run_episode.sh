@@ -43,7 +43,7 @@ trap 'docker rm -f "${name}" >/dev/null 2>&1 || true' EXIT TERM INT
 docker run --rm --name "${name}" --gpus all --network host --ipc host \
   -e OPENROUTER_API_KEY -e ANTHROPIC_API_KEY -e L3_INSPECT_PLANNER -e L3_INSPECT_KEEP_ALL_IMAGES -e L3_INSPECT_IMAGE_HORIZON -e L3_INSPECT_ROUTE -e L3_INSPECT_MAX_LLM_CALLS -e L3_INSPECT_ALLOW_DONE -e L3_INSPECT_DEFER_LLM_UNTIL_ENV_STEP \
   -e L3_INSPECT_DEFER_LLM_TASKS -e L3_INSPECT_DEFER_LLM_SAMPLE_EVERY_ENV_STEP -e EPISODE_TRACE \
-  -e RAT_WALK -e RAT_PROMPT -e RAT_CLIP -e RAT_RECORD -e RAT_RECORD_DIR -e RAT_FOLLOW -e RAT_STEP_LIM \
+  -e RAT_WALK -e RAT_PROMPT -e RAT_RECORD -e RAT_RECORD_DIR -e RAT_FOLLOW -e RAT_STEP_LIM \
   -e RAT_LOG="/out/$3/rat_log.jsonl" \
   -v "${ROOT}/third_party/RoboProbe:${W}/XPolicyLab" \
   -v "${ROOT}/third_party/RoboDojo/XPolicyLab/client_server:${W}/XPolicyLab/client_server:ro" \

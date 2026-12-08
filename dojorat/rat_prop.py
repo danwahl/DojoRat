@@ -1,4 +1,4 @@
-"""A visual-only rat for Isaac Sim scenes, idling in place or walking a straight line.
+"""An animated rat for Isaac Sim scenes that walks a straight line and then idles.
 
 The rat is AnimaSim 0.4.1's Quaternius rat (CC0), in its default textured shading variant.
 The skinned mesh has no physics; add_body() gives the rat a separate kinematic collider that its
@@ -43,7 +43,7 @@ def locate(src, clip):
     return min(anims, key=lambda p: len(p.GetName())).GetPath(), skel.GetPath().MakeRelativePath(root)
 
 
-def add_rat(path, usd=RAT_USD, clips=("Idle",)):
+def add_rat(path, clips, usd=RAT_USD):
     prim = add_reference_to_stage(usd_path=usd, prim_path=path)
     driver = ClipDriver(prim, usd, clips)
     return prim, driver
@@ -51,7 +51,7 @@ def add_rat(path, usd=RAT_USD, clips=("Idle",)):
 
 def body_points(prim, driver, clips):
     """The rat's skinned vertices in its root frame over frames of each clip, without legs or tail."""
-    pts = np.vstack([f for clip in clips for f in clip_frames(prim, driver, clip)[1]])
+    pts = np.vstack([f for clip in clips for f in clip_frames(prim, driver, clip)])
     return pts[(pts[:, 2] > LEG_Z) & (pts[:, 1] < TAIL_Y)]
 
 
@@ -173,7 +173,6 @@ class ClipDriver:
         skel.GetRelationship("skel:animationSource").SetTargets([anim.GetPath()])
         self.clock = 0.0
         self.on_tick = None
-        self.shown = (self.clip, 0)
         self.update(0.0)
 
     def sample(self, clip, t):
@@ -185,10 +184,7 @@ class ClipDriver:
         return ta + (tb - ta) * w, [Gf.Slerp(w, a, b) for a, b in zip(ra, rb)], sa + (sb - sa) * w
 
     def show(self, clip, t, other=None, t_other=0.0, w=0.0):
-        """Pose the skeleton at clip's t, blended towards other's t_other by weight w.
-
-        self.shown is the clip that dominates the blend and its frame nearest the pose.
-        """
+        """Pose the skeleton at clip's t, blended towards other's t_other by weight w."""
         tr, rot, sc = self.sample(clip, t)
         if other is not None and w > 0:
             tr2, rot2, sc2 = self.sample(other, t_other)
@@ -197,8 +193,6 @@ class ClipDriver:
         self.attrs[0].Set(Vt.Vec3fArray.FromNumpy(tr))
         self.attrs[1].Set(Vt.QuatfArray([Gf.Quatf(q) for q in rot]))
         self.attrs[2].Set(Vt.Vec3hArray.FromNumpy(sc.astype(np.float16)))
-        name, at = (other, t_other) if other is not None and w > 0.5 else (clip, t)
-        self.shown = (name, round(at * self.fps) % len(self.clips[name]))
 
     def update(self, t):
         """Pose the skeleton t seconds into the first clip's loop."""
@@ -323,7 +317,7 @@ def local_points(prim):
 
 
 def clip_frames(prim, driver, clip, most=40):
-    """(frame indices, local_points at each) for up to most evenly spaced frames of clip.
+    """local_points at each of up to most evenly spaced frames of clip.
 
     Afterwards the driver is re-posed at its clock.
     """
@@ -334,7 +328,7 @@ def clip_frames(prim, driver, clip, most=40):
         driver.show(clip, k / driver.fps)
         out.append(local_points(prim))
     driver.advance(0.0)
-    return index, out
+    return out
 
 
 def footprint(prim, driver, phases=(0.0, 0.25, 0.5, 0.75)):
@@ -347,10 +341,6 @@ def footprint(prim, driver, phases=(0.0, 0.25, 0.5, 0.75)):
     return np.vstack(out)
 
 
-def _grow(boxes, clearance):
-    return np.asarray(boxes, dtype=np.float64).reshape(-1, 4) + np.array([-clearance, -clearance, clearance, clearance])
-
-
 def _inside(p, grown):
     return ((p[:, None, 0] > grown[None, :, 0]) & (p[:, None, 0] < grown[None, :, 2])
             & (p[:, None, 1] > grown[None, :, 1]) & (p[:, None, 1] < grown[None, :, 3]))
@@ -358,7 +348,7 @@ def _inside(p, grown):
 
 def walk_blocked(local_xy, boxes, walk, clearance=0.015, step=0.02):
     """Indices of the boxes, grown by clearance, that the rat's footprint enters along walk."""
-    grown = _grow(boxes, clearance)
+    grown = np.asarray(boxes, dtype=np.float64).reshape(-1, 4) + np.array([-clearance, -clearance, clearance, clearance])
     c, s = np.cos(np.radians(walk.yaw)), np.sin(np.radians(walk.yaw))
     turned = local_xy @ np.array([[c, s], [-s, c]])
     n = max(2, int(walk.length / step) + 1)
@@ -366,26 +356,6 @@ def walk_blocked(local_xy, boxes, walk, clearance=0.015, step=0.02):
     for t in np.linspace(0.0, walk.seconds, n):
         hit |= _inside(turned + walk.at(t)[:2], grown).any(axis=0)
     return np.flatnonzero(hit).tolist()
-
-
-def clear_pose(local_xy, boxes, centre, xlim, ylim, clearance=0.015, step=0.02, yaws=range(0, 360, 30)):
-    """The yaw and position nearest centre where no rat vertex enters any box grown by clearance.
-
-    boxes: (N, 4) array of xmin, ymin, xmax, ymax. Returns (x, y, yaw) or None.
-    """
-    grown = _grow(boxes, clearance)
-    xs = np.arange(xlim[0], xlim[1] + 1e-9, step)
-    ys = np.arange(ylim[0], ylim[1] + 1e-9, step)
-    cands = sorted(((x, y) for x in xs for y in ys), key=lambda p: np.hypot(p[0] - centre[0], p[1] - centre[1]))
-    turned = {}
-    for yaw in yaws:
-        c, s = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
-        turned[yaw] = local_xy @ np.array([[c, s], [-s, c]])
-    for x, y in cands:
-        for yaw in yaws:
-            if not _inside(turned[yaw] + (x, y), grown).any():
-                return x, y, float(yaw)
-    return None
 
 
 class FrameRecorder:

@@ -1,12 +1,10 @@
 # The walking rat
 
-`RAT_WALK` (or a task's `rat_walk`) walks the rat along a strip across the table instead of
-idling it in place:
+`RAT_WALK` (or a task's `rat_walk`) walks the rat along a strip across the table:
 
 - `far` and `near` are strips at y 0.20 and -0.345 (env-local metres). A strip walk starts at
   x -0.55 or 0.55 and stops at the strip's middle, x 0. Add `,+` or `,-` for the direction; `+`
   walks towards +x, from x -0.55.
-- `x0,y0,x1,y1,seconds` gives any straight line.
 
 The rat stands at the start until the policy's first control step, then walks over 5 s of physics
 (125 env steps), slowing over the last second and crossfading into an Idle that lasts the rest of
@@ -37,8 +35,9 @@ instruction unchanged (the benchmark keeps five; the rest were removed after com
 `store_tools_in_toolbox` and `swap_T`. `make_toast` would fit, but it hangs at simulation start in
 RoboDojo with or without the rat.
 
-`scripts/strip_room.py ASSETS TASK...` reports, from the layout files and asset metadata alone,
-how close each task's seed-0 layouts come to each strip. Over those layouts:
+`scripts/strip_room.py ASSETS TASK...` (removed after commit 4f8cf27) reported, from the layout
+files and asset metadata alone, how close each task's seed-0 layouts come to each strip. Over
+those layouts:
 
 - The far strip clears every layout in 15 tasks. `stack_bowls` blocks it in 2 of 55, and the strip
   moves out to clear them.

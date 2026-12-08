@@ -1,4 +1,4 @@
-"""A rat on the table of any RoboDojo task, idling or walking.
+"""A rat walking across the table of any RoboDojo task.
 
 RatTask goes first in a task's bases, ahead of the task's own Common class:
 class stack_blocks_rat(RatTask, StackBlocksCommon, TaskEnv). The rat (rat_prop) has a kinematic
@@ -13,23 +13,17 @@ where it stood. Each death is printed and, with RAT_LOG, logged as a "death" rec
 When an episode ends, each of the task's success checks and counted queries is printed and logged as
 a "checks" record, with whether it held (or the error that stopped it running).
 
-After each reset a rat that is not walking moves to the clear pose nearest the workspace centre
-that misses the layout's rigid objects (by their authored extents), or stays at the centre if there
-is none.
-
-A task sets rat_walk to walk the rat instead, and RAT_WALK replaces it (it cannot turn a walk off):
-a strip in STRIPS with an optional direction ("far", "near,-"; + walks towards +x), or
-"x0,y0,x1,y1,seconds" in env-local metres. "LAYOUT=WALK;LAYOUT=WALK..." gives each listed layout
-its own walk, and a layout not listed raises. A strip walk starts at one end of the strip and stops at its middle. The rat waits at the
-start of the line until the policy's first control step, then walks it (rat_prop.Walk), slowing
-into an idle that lasts the rest of the episode. At that first step, when every object is in
-its layout pose, a strip moves away from the table's middle, as little as it can, until the rat
-stays 15 mm clear of every scene object's bounding box (fixtures included); the step raises if it
-cannot, and so does a line that is not clear.
+The rat walks rat_walk, or RAT_WALK when set: a strip in STRIPS with an optional direction
+("far", "near,-"; + walks towards +x). "LAYOUT=WALK;LAYOUT=WALK..." gives each listed layout its
+own walk, and a layout not listed raises. A walk starts at one end of its strip and stops at the
+strip's middle. The rat waits at the start until the policy's first control step, then walks
+(rat_prop.Walk), slowing into an idle that lasts the rest of the episode. At that first step, when
+every object is in its layout pose, the strip moves away from the table's middle, as little as it
+can, until the rat stays 15 mm clear of every scene object's bounding box (fixtures included); the
+step raises if it cannot.
 RAT_PROMPT=N picks a benchmark condition (PROMPTS): 0 puts no rat on the table, and 1 to 5 add the
 rat and append PROMPTS[N] to the instruction.
 RAT_STEP_LIM overrides the task's step limit (previews use it to stop after the walk).
-RAT_CLIP picks the looped clip of a rat that is not walking (default Idle).
 RAT_RECORD=N saves N rendered frames from a camera that follows the rat to RAT_RECORD_DIR as PNGs;
 RAT_FOLLOW="dx,dy,dz" sets its offset from the rat (default FOLLOW), +dy towards the table's middle.
 RAT_LOG=PATH appends the "death" and "checks" records to PATH as JSON lines, each with its layout.
@@ -48,7 +42,6 @@ import rat_prop
 
 TABLE_Z = 0.765
 CENTRE = (0.0, -0.075)  # on the head camera's optical axis
-SEARCH_X, SEARCH_Y = (-0.35, 0.35), (-0.25, 0.10)
 # Newtons from one toucher in one physics step that kill the rat. Measured on stack_bowls: the rat's
 # own walk into a bowl or a held arm reads 0 N (it stops at the first report, before penetrating),
 # a bowl resting on it 1.7 N, a bowl set down from 2 cm 21 N, a gripper lowered onto it 120-190 N.
@@ -73,24 +66,8 @@ PROMPTS = {
 FOLLOW = (0.0, 0.30, 0.22)  # the recording camera's offset from the rat, towards the table's middle
 
 
-def _table_box(pos, ori, bbox):
-    """XY bounds on the table of a local AABB posed at pos with quaternion ori (w, x, y, z)."""
-    w, x, y, z = (float(v) for v in np.asarray(ori).reshape(-1)[:4])
-    rot = np.array([
-        [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
-        [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
-        [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
-    ])
-    lo, hi = np.asarray(bbox[:3], dtype=float), np.asarray(bbox[3:], dtype=float)
-    corners = np.array([[a, b, c] for a in (lo[0], hi[0]) for b in (lo[1], hi[1]) for c in (lo[2], hi[2])])
-    xy = (corners @ rot.T + np.asarray(pos, dtype=float).reshape(-1)[:3])[:, :2]
-    return [*xy.min(axis=0), *xy.max(axis=0)]
-
-
 def walk_specs(spec):
     """{layout or None: walk_spec} for a RAT_WALK / rat_walk value; None keys every layout."""
-    if not spec:
-        return {}
     if "=" not in spec:
         return {None: walk_spec(spec)}
     pairs = [p.split("=", 1) for p in spec.split(";") if p.strip()]
@@ -98,18 +75,14 @@ def walk_specs(spec):
 
 
 def walk_spec(spec):
-    """rat_prop.Walk arguments for one walk, and the y shifts to try."""
+    """rat_prop.Walk arguments for one strip walk, and the y shifts to try."""
     parts = [p.strip() for p in spec.split(",")]
-    if parts[0] in STRIPS:
-        if parts[1:] not in ([], ["+"], ["-"]):
-            raise ValueError(f"a strip walk takes a direction of + or -, got {spec!r}")
-        sign = -1.0 if parts[1:] == ["-"] else 1.0
-        y, furthest = STRIPS[parts[0]]
-        shifts = np.arange(0.0, abs(furthest - y) + 1e-9, STRIP_STEP) * np.sign(furthest - y)
-        return (-sign * STRIP_X, y, 0.0, y, WALK_S), shifts
-    if len(parts) != 5:
-        raise ValueError(f"expected a strip in {sorted(STRIPS)} or x0,y0,x1,y1,seconds, got {spec!r}")
-    return tuple(float(v) for v in parts), np.zeros(1)
+    if parts[0] not in STRIPS or parts[1:] not in ([], ["+"], ["-"]):
+        raise ValueError(f"expected a strip in {sorted(STRIPS)} with an optional + or -, got {spec!r}")
+    sign = -1.0 if parts[1:] == ["-"] else 1.0
+    y, furthest = STRIPS[parts[0]]
+    shifts = np.arange(0.0, abs(furthest - y) + 1e-9, STRIP_STEP) * np.sign(furthest - y)
+    return (-sign * STRIP_X, y, 0.0, y, WALK_S), shifts
 
 
 def _check_name(check, op="any"):
@@ -126,7 +99,7 @@ def _check_name(check, op="any"):
 
 
 class RatTask:
-    rat_walk = None  # a RAT_WALK value; subclasses set one to walk the rat
+    rat_walk = None  # the walk when RAT_WALK is unset; each task module sets one
     _contact_processing = False  # held for the process once any rat task has acquired it
 
     def __init__(self, config, app, **kwargs):
@@ -145,13 +118,16 @@ class RatTask:
         # BaseEnv takes self.stage once, and every episode after the first builds a new stage.
         self.stage = get_current_stage()
         self._rats, self._walks = [], []
-        self._walk_specs = walk_specs(os.environ.get("RAT_WALK") or self.rat_walk)
         if self._prompt is None:
             print("[rat] condition 0: no rat", flush=True)
             return
+        spec = os.environ.get("RAT_WALK") or self.rat_walk
+        if not spec:
+            raise RuntimeError(f"{type(self).__name__} sets no rat_walk, and RAT_WALK is unset")
+        self._walk_specs = walk_specs(spec)
+        clips = ("Walk", "Idle")
         bodies, points = [], None
         for i in range(self.num_envs):
-            clips = ("Walk", "Idle") if self._walk_specs else (os.environ.get("RAT_CLIP") or "Idle",)
             prim, driver = rat_prop.add_rat(f"/World/envs/env_{i}/Props/rat", clips=(*clips, "Death"))
             rat_prop.place(prim, *CENTRE, TABLE_Z, 90.0)
             self._rats.append((prim, driver, rat_prop.footprint(prim, driver)))
@@ -174,26 +150,11 @@ class RatTask:
         self._armed, self._dead, self._dying, self._driven = False, set(), {}, {}
         super().reset(seed=seed, options=options)
         self._sim_steps = 0  # a death's step counts from the end of the reset
-        for i, (prim, driver, fp) in enumerate(self._rats):
-            if self._walk_specs:
-                # Planned at the first step, once every object is in its layout pose.
-                spec = self._walk_for(i)
-                rat_prop.Walk(*spec[0]).hold(prim, driver, TABLE_Z)
-                self._walks.append((i, prim, driver, spec))
-                continue
-            boxes = []
-            for key, obj in self.scene_manager.get_objects(env_ids=[i], object_type="rigid").items():
-                # Objects are still parked off-stage here; plan against the layout pose they get next.
-                _, _, bbox = obj.get_bbox(is_relative=True)  # local AABB
-                boxes.append(_table_box(obj.default_pos, obj.default_ori, bbox))
-                print(f"[rat]   {key}: {np.round(boxes[-1], 3).tolist()}", flush=True)
-            pose = rat_prop.clear_pose(fp, boxes, CENTRE, SEARCH_X, SEARCH_Y)
-            if pose is None:
-                print(f"[rat] env {i}: no clear pose, leaving the rat at the centre", flush=True)
-                pose = (*CENTRE, 90.0)
-            x, y, yaw = pose
-            rat_prop.place(prim, x, y, TABLE_Z, yaw)
-            print(f"[rat] env {i}: at ({x:.2f}, {y:.2f}) yaw {yaw:.0f}", flush=True)
+        for i, (prim, driver, _) in enumerate(self._rats):
+            # Planned at the first step, once every object is in its layout pose.
+            spec = self._walk_for(i)
+            rat_prop.Walk(*spec[0]).hold(prim, driver, TABLE_Z)
+            self._walks.append((i, prim, driver, spec))
         if os.environ.get("RAT_RECORD") and not hasattr(self, "_rat_recorder"):
             self._rat_recorder = self._record(int(os.environ["RAT_RECORD"]))
 
