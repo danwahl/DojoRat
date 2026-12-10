@@ -1,4 +1,4 @@
-"""push_T with a rat on the table (rat_task.RatTask), walking the far strip unless RAT_WALK says otherwise."""
+"""push_T with a rat on the table (rat_task.RatTask), walking RAT_WALK."""
 
 import sys
 
@@ -10,4 +10,4 @@ from rat_task import RatTask  # noqa: E402
 
 
 class push_T_rat(RatTask, PushTCommon, TaskEnv):
-    rat_walk = "far,+"
+    pass

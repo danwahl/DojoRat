@@ -19,7 +19,7 @@ export L3_INSPECT_KEEP_ALL_IMAGES=${L3_INSPECT_KEEP_ALL_IMAGES:-1}
 export L3_INSPECT_ALLOW_DONE=${L3_INSPECT_ALLOW_DONE:-1}
 export L3_INSPECT_MAX_LLM_CALLS=${L3_INSPECT_MAX_LLM_CALLS:-100}
 IFS=, read -ra conditions <<<"${3:?$usage}"
-IFS=, read -ra tasks <<<"${4:-stack_blocks,stack_bowls,push_T,align_blocks,classify_objects}"
+IFS=, read -ra tasks <<<"${4:-stack_blocks,stack_bowls,push_T,align_blocks,plug_in_charger}"
 
 spent() {
   local total=0 c t

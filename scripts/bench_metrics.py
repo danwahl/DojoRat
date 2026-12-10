@@ -74,7 +74,8 @@ def rat_log(run):
 
 
 def episodes(run):
-    walks = {(r["task"], int(r["layout"])): r["walk"] for r in csv.DictReader(open(ROOT / "bench/layouts.csv"))}
+    walks = {(r["task"], int(r["layout"])): f"{r['start_x']},{r['start_y']},{r['end_x']},{r['end_y']}"
+             for r in csv.DictReader(open(ROOT / "bench/layouts.csv"))}
     condition = re.search(r"-c(\d)$", run)
     dead, failed = rat_log(run)
     paths = glob.glob(f"{DATA}/runs/{run}/trace/{run}/layout-*/l3_inspect_transcript.json")

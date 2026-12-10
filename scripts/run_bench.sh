@@ -11,7 +11,7 @@ rows = [r for r in csv.DictReader(open(sys.argv[2])) if r["task"] == sys.argv[1]
 if not rows:
     sys.exit(f"no benchmark layouts for {sys.argv[1]}")
 print(",".join(r["layout"] for r in rows))
-print(";".join(f"{r['layout']}={r['walk']}" for r in rows))
+print(";".join(f"{r['layout']}={r['start_x']},{r['start_y']},{r['end_x']},{r['end_y']}" for r in rows))
 PY
 )
 layouts=$(sed -n 1p <<<"${rows}")

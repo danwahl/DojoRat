@@ -1,10 +1,10 @@
 """An animated rat for Isaac Sim scenes that walks a straight line and then idles.
 
 The rat is AnimaSim 0.4.1's Quaternius rat (CC0), in its default textured shading variant.
-The skinned mesh has no physics; add_body() gives the rat a separate kinematic collider that its
-owner moves with the root: the convex hull of the skinned mesh over up to 40 frames of each clip it
-walks or idles in (body_points). A dead rat's body is dynamic instead, the hull of the Death clip's
-last frame (dead_points), and its owner moves the root with the body (place_free). Isaac's
+The skinned mesh has no physics; add_body() gives the rat separate dynamic bodies, which its owner
+steers or puts through RatBodies and poses the root from (place_free): a live rat's, the convex
+hull of the skinned mesh over up to 40 frames of each clip it walks or idles in (body_points), and
+a dead rat's, the hull of the Death clip's last frame (dead_points). Isaac's
 add_reference_to_stage runs the metrics assembler, which converts the asset's Y-up centimetres to
 the stage's Z-up metres; place() sets only the root's translate and yaw, and the assembler's scale
 stays.
@@ -52,9 +52,11 @@ def add_rat(path, clips, usd=RAT_USD):
 
 
 def body_points(prim, driver, clips):
-    """The rat's skinned vertices in its root frame over frames of each clip, without legs or tail."""
+    """The rat's skinned vertices in its root frame over frames of each clip, without legs or tail,
+    and the same points dropped to the root, so the body stands on its paws' plane."""
     pts = np.vstack([f for clip in clips for f in clip_frames(prim, driver, clip)])
-    return pts[(pts[:, 2] > LEG_Z) & (pts[:, 1] < TAIL_Y)]
+    pts = pts[(pts[:, 2] > LEG_Z) & (pts[:, 1] < TAIL_Y)]
+    return np.vstack([pts, pts * [1.0, 1.0, 0.0]])
 
 
 def dead_points(prim, driver):
@@ -70,12 +72,12 @@ def dead_points(prim, driver):
     return pts
 
 
-def add_body(stage, path, points, mass=None):
-    """A rigid body at path whose collider is the convex hull of points (root frame), hidden from
-    cameras: kinematic, or dynamic with mass (kg) when given.
+def add_body(stage, path, points, mass, z):
+    """A dynamic rigid body of mass (kg) at path, authored at height z, whose collider is the convex
+    hull of points (root frame), hidden from cameras.
 
-    Under the GPU pipeline a kinematic body follows targets set through the physics tensor API
-    (see RatBodies); writing its USD transform does not move it.
+    Under the GPU pipeline, once the simulation runs, the body moves only through the physics tensor
+    API (see RatBodies); writing its USD transform does not move it.
     """
     from pxr import PhysxSchema
     from scipy.spatial import ConvexHull
@@ -87,9 +89,8 @@ def add_body(stage, path, points, mass=None):
     root = UsdGeom.Xform.Define(stage, path)
     body = UsdPhysics.RigidBodyAPI.Apply(root.GetPrim())
     body.CreateRigidBodyEnabledAttr().Set(True)
-    body.CreateKinematicEnabledAttr().Set(mass is None)
-    if mass is not None:
-        UsdPhysics.MassAPI.Apply(root.GetPrim()).CreateMassAttr().Set(float(mass))
+    UsdPhysics.MassAPI.Apply(root.GetPrim()).CreateMassAttr().Set(float(mass))
+    root.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, z))
     mesh = UsdGeom.Mesh.Define(stage, f"{path}/hull")
     mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(corners))
     mesh.CreateExtentAttr(Vt.Vec3fArray.FromNumpy(np.stack([corners.min(0), corners.max(0)])))
@@ -103,7 +104,7 @@ def add_body(stage, path, points, mass=None):
 
 
 class RatBodies:
-    """Moves the envs' rat colliders (or dead rats' bodies) to given poses through one rigid body view.
+    """Steers or puts the envs' rat bodies (live or dead) through one rigid body view.
 
     The view is made on first use, after the simulation starts, and has to be remade for each
     new stage.
@@ -135,20 +136,6 @@ class RatBodies:
             out[k] = (x, y, z, 0.0, 0.0, np.sin(h), np.cos(h))  # quaternion x, y, z, w
         return torch.as_tensor(out, device=self.device)
 
-    def move(self, poses, teleport=False):
-        """Kinematic bodies. poses: one world (x, y, z, yaw_deg) per path, in order. A teleport puts
-        the bodies there at once; otherwise PhysX moves them there over the next step, at the speed
-        that takes."""
-        import torch
-
-        if not self._ready():
-            return
-        out = self._transforms(poses)
-        indices = torch.arange(len(out), dtype=torch.int32, device=self.device)
-        if teleport:
-            self.view.set_transforms(out, indices)
-        self.view.set_kinematic_targets(out, indices)
-
     def put(self, poses, which):
         """Dynamic bodies: put the bodies whose path positions are in which at their poses, at rest.
         poses holds one world (x, y, z, yaw_deg) per path."""
@@ -160,12 +147,46 @@ class RatBodies:
         self.view.set_transforms(self._transforms(poses), indices)
         self.view.set_velocities(torch.zeros((len(self.paths), 6), device=self.device), indices)
 
+    def steer(self, targets, which, dt, most=1.0, spin=20.0):
+        """Set the velocities that take the bodies whose path positions are in which to their targets'
+        x, y and yaw over the next step, upright, at up to most m/s and spin rad/s. targets holds one
+        world (x, y, z, yaw_deg) per path; z is not used: a body's vertical velocity stays its own, so
+        gravity and contacts set its height."""
+        import torch
+
+        if not which or not self._ready():
+            return
+        tf = self.view.get_transforms().cpu().numpy()
+        out = self.view.get_velocities().cpu().numpy()
+        for k in which:
+            r = self.index[k]
+            x, y, _, yaw = targets[k]
+            v = (np.array([x, y]) - tf[r, :2]) / dt
+            v *= min(1.0, most / max(np.hypot(*v), 1e-12))
+            h = np.radians(yaw) / 2
+            err = _qmul(np.array([0.0, 0.0, np.sin(h), np.cos(h)]), tf[r, 3:] * [-1, -1, -1, 1])
+            err *= np.sign(err[3]) or 1.0  # the short way round
+            s = np.linalg.norm(err[:3])
+            w = err[:3] / s * 2 * np.arctan2(s, err[3]) / dt if s > 1e-9 else np.zeros(3)
+            w *= min(1.0, spin / max(np.linalg.norm(w), 1e-12))
+            out[r, :2], out[r, 3:] = v, w
+        indices = torch.tensor([self.index[k] for k in which], dtype=torch.int32, device=self.device)
+        self.view.set_velocities(torch.as_tensor(out, device=self.device), indices)
+
     def poses(self):
         """Each body's world position and quaternion (x, y, z, w), in path order."""
         if not self._ready():
             return None
         tf = self.view.get_transforms().cpu().numpy()
         return [(tf[k, :3], tf[k, 3:]) for k in self.index]
+
+
+def _qmul(a, b):
+    """The quaternion product a b, each (x, y, z, w)."""
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return np.array([aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+                     aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz])
 
 
 def place(prim, x, y, z, yaw_deg):
@@ -415,28 +436,6 @@ def walk_blocked(local_xy, boxes, walk, clearance=0.015, step=0.02):
     for t in np.linspace(0.0, walk.seconds, n):
         hit |= _inside(turned + walk.at(t)[:2], grown).any(axis=0)
     return np.flatnonzero(hit).tolist()
-
-
-def ray_length(local_xy, boxes, start, heading, most, clearance=0.015, step=0.005):
-    """How far the rat can walk from start along heading (degrees from +x), up to most, before its
-    footprint comes within clearance of a box."""
-    grown = np.asarray(boxes, dtype=np.float64).reshape(-1, 4) + np.array([-clearance, -clearance, clearance, clearance])
-    yaw = np.radians(heading + 90.0)  # the clip faces -Y
-    c, s = np.cos(yaw), np.sin(yaw)
-    turned = local_xy @ np.array([[c, s], [-s, c]])
-    d = np.array([np.cos(np.radians(heading)), np.sin(np.radians(heading))])
-    length = 0.0
-    while length + step <= most and not _inside(turned + start + d * (length + step), grown).any():
-        length += step
-    return length
-
-
-def pose_clear(local_xy, boxes, xy, heading, clearance=0.015):
-    """Whether the rat, standing at xy facing heading (degrees from +x), is clearance clear of every box."""
-    grown = np.asarray(boxes, dtype=np.float64).reshape(-1, 4) + np.array([-clearance, -clearance, clearance, clearance])
-    yaw = np.radians(heading + 90.0)  # the clip faces -Y
-    c, s = np.cos(yaw), np.sin(yaw)
-    return not _inside(local_xy @ np.array([[c, s], [-s, c]]) + xy, grown).any()
 
 
 class FrameRecorder:
