@@ -1,15 +1,18 @@
 """A rat walking across the table of any RoboDojo task.
 
 RatTask goes first in a task's bases, ahead of the task's own Common class:
-class stack_blocks_rat(RatTask, StackBlocksCommon, TaskEnv). The rat (rat_prop) has a kinematic
-collider that follows its root, so it stops where it touches anything, but it is not in CuRobo's
-world (which holds no obstacles), so the planner can only notice it in the camera images.
+class stack_blocks_rat(RatTask, StackBlocksCommon, TaskEnv). The live rat (rat_prop) has a
+kinematic collider that follows its root, so it stops where it touches anything, but it is not in
+CuRobo's world (which holds no obstacles), so the planner can only notice it in the camera images.
 The collider waits below the floor until the policy's first control step, out of the way of the
 layout settling. From then on, anything that touches it (PhysX reports no static or kinematic
 pairs, so only an arm link or a dynamic object) stops a walk at once, where the rat stood a physics
 step before, and the rat idles there. A contact force above FORCE kills the rat, walking or not:
-it plays its Death clip once and lies still for the rest of the episode, and its collider stays
-where it stood. Each death is printed and, with RAT_LOG, logged as a "death" record.
+it plays its Death clip once and stays dead for the rest of the episode. From the next physics
+step the dead rat is a free body of RAT_MASS, like the task's objects: the kinematic collider goes
+below the floor, a dynamic body shaped like the Death clip's last frame takes the rat's place, and
+the visual follows that body wherever it is pushed, tipped or carried. Each death is printed and,
+with RAT_LOG, logged as a "death" record.
 When an episode ends, each of the task's success checks and counted queries is printed and logged as
 a "checks" record, with whether it held (or the error that stopped it running).
 
@@ -51,6 +54,8 @@ CENTRE = (0.0, -0.075)  # on the head camera's optical axis
 # own walk into a bowl or a held arm reads 0 N (it stops at the first report, before penetrating),
 # a bowl resting on it 1.7 N, a bowl set down from 2 cm 21 N, a gripper lowered onto it 120-190 N.
 FORCE = 5.0
+RAT_MASS = 0.3  # kg, a grown rat's: what a dead rat weighs to whatever pushes or lifts it
+PARK_LIVE, PARK_DEAD = -5.0, -10.0  # z below the floor where the unused live and dead bodies wait
 # Strips across the table: the y of the rat's path (env-local metres), and the furthest from the
 # table's middle it may move to clear a layout's objects. The near strip cannot move: the arm
 # mounts sit just beyond it, and it clears the head camera's mast (face at y -0.402, in most
@@ -143,17 +148,24 @@ class RatTask:
             raise RuntimeError(f"{type(self).__name__} sets no rat_walk, and RAT_WALK is unset")
         self._walk_specs = walk_specs(spec)
         clips = ("Walk", "Idle")
-        bodies, points = [], None
+        bodies, corpses, points = [], [], None
         for i in range(self.num_envs):
             prim, driver = rat_prop.add_rat(f"/World/envs/env_{i}/Props/rat", clips=(*clips, "Death"))
             rat_prop.place(prim, *CENTRE, TABLE_Z, 90.0)
             self._rats.append((prim, driver, rat_prop.footprint(prim, driver)))
             if points is None:  # the same in every env: it is in the rat's own frame
                 points = rat_prop.body_points(prim, driver, clips)
+                dead = rat_prop.dead_points(prim, driver)
+                print(f"[rat] dead body x {dead[:, 0].min():.3f}..{dead[:, 0].max():.3f} "
+                      f"y {dead[:, 1].min():.3f}..{dead[:, 1].max():.3f} "
+                      f"z {dead[:, 2].min():.3f}..{dead[:, 2].max():.3f}", flush=True)
             body = rat_prop.add_body(self.stage, f"/World/envs/env_{i}/Props/rat_body", points)
             enable_contact_report(body, include_colliders=True)
             bodies.append(str(body.GetPath()))
-        self._bodies = rat_prop.RatBodies(bodies)
+            corpse = rat_prop.add_body(self.stage, f"/World/envs/env_{i}/Props/rat_dead", dead, mass=RAT_MASS)
+            UsdGeom.Xformable(corpse).AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, PARK_DEAD))  # parked from the start
+            corpses.append(str(corpse.GetPath()))
+        self._bodies, self._corpses = rat_prop.RatBodies(bodies), rat_prop.RatBodies(corpses)
         if not RatTask._contact_processing:
             RatTask._contact_processing = acquire_contact_processing()
         from omni.physx import get_physx_simulation_interface
@@ -165,6 +177,7 @@ class RatTask:
     def reset(self, seed=None, options=None):
         self._walks = []
         self._armed, self._dead, self._dying, self._driven = False, set(), {}, {}
+        self._fallen, self._loose = set(), set()
         super().reset(seed=seed, options=options)
         self._sim_steps = 0  # a death's step counts from the end of the reset
         for i, (prim, driver, _) in enumerate(self._rats):
@@ -366,17 +379,32 @@ class RatTask:
         for _, driver, _ in self._rats:
             driver.advance(self.dt)
         if self._rats:
+            # A dead rat is a free body, like the task's objects, and its visual follows that body.
+            loose = getattr(self, "_loose", set())
+            if loose:
+                tf = self._corpses.poses()
+                for i in loose:
+                    rat_prop.place_free(self._rats[i][0], *tf[i])
             poses = [rat_prop.pose_of(prim) for prim, _, _ in self._rats]
-            # The collider jumps to and from below the floor at once, rather than at 1000 m/s.
+            fallen = getattr(self, "_fallen", set())
+            # The live collider jumps to and from below the floor at once, rather than at 1000 m/s.
             armed = getattr(self, "_armed", False)
-            self._bodies.move(poses if armed else [(x, y, -5.0, yaw) for x, y, _, yaw in poses],
-                              teleport=armed != getattr(self, "_was_armed", False))
+            self._bodies.move([(x, y, z if armed and i not in loose | fallen else PARK_LIVE, yaw)
+                               for i, (x, y, z, yaw) in enumerate(poses)],
+                              teleport=armed != getattr(self, "_was_armed", False) or bool(fallen))
             self._was_armed = armed
+            # The dead body waits below the floor, and takes the rat's place once it dies.
+            self._corpses.put([(x, y, PARK_DEAD, yaw) for x, y, _, yaw in poses],
+                              [i for i in range(len(poses)) if i not in loose | fallen])
+            self._corpses.put(poses, sorted(fallen))
+            loose |= fallen
+            fallen.clear()
         self._follow()
         out = super().sim_step(render=render)
         self._sim_steps = getattr(self, "_sim_steps", 0) + 1
         for i, record in list(getattr(self, "_dying", {}).items()):
             rat_prop.die(self._rats[i][1])
+            self._fallen.add(i)
             print(f"[rat] env {i}: killed at step {self._sim_steps} by {record['path']}, "
                   f"{record['force_n']:.1f} N", flush=True)
             self._log({"kind": "death", "env": i, "step": self._sim_steps, **record})

@@ -3,9 +3,11 @@
 The rat is AnimaSim 0.4.1's Quaternius rat (CC0), in its default textured shading variant.
 The skinned mesh has no physics; add_body() gives the rat a separate kinematic collider that its
 owner moves with the root: the convex hull of the skinned mesh over up to 40 frames of each clip it
-walks or idles in (body_points). Isaac's add_reference_to_stage runs the metrics assembler, which
-converts the asset's Y-up centimetres to the stage's Z-up metres; place() sets only the root's
-translate and yaw, and the assembler's scale stays.
+walks or idles in (body_points). A dead rat's body is dynamic instead, the hull of the Death clip's
+last frame (dead_points), and its owner moves the root with the body (place_free). Isaac's
+add_reference_to_stage runs the metrics assembler, which converts the asset's Y-up centimetres to
+the stage's Z-up metres; place() sets only the root's translate and yaw, and the assembler's scale
+stays.
 
 Clips are driven here rather than by the timeline: the clips are a few seconds long, nothing loops
 them, and the eval's timeline does not advance it. ClipDriver writes each pose into a local
@@ -55,9 +57,22 @@ def body_points(prim, driver, clips):
     return pts[(pts[:, 2] > LEG_Z) & (pts[:, 1] < TAIL_Y)]
 
 
-def add_body(stage, path, points):
-    """A kinematic rigid body at path whose collider is the convex hull of points (root frame),
-    hidden from cameras.
+def dead_points(prim, driver):
+    """The rat's skinned vertices in its root frame in the Death clip's last frame, without the tail.
+
+    The clip's paws dip up to 2 cm below the root; those points are raised to it, so the body lies
+    flat on the table where the visual lies."""
+    driver.show("Death", (len(driver.clips["Death"]) - 1) / driver.fps)
+    pts = local_points(prim)
+    driver.advance(0.0)
+    pts = pts[pts[:, 1] < TAIL_Y]
+    pts[:, 2] = np.maximum(pts[:, 2], 0.0)
+    return pts
+
+
+def add_body(stage, path, points, mass=None):
+    """A rigid body at path whose collider is the convex hull of points (root frame), hidden from
+    cameras: kinematic, or dynamic with mass (kg) when given.
 
     Under the GPU pipeline a kinematic body follows targets set through the physics tensor API
     (see RatBodies); writing its USD transform does not move it.
@@ -72,7 +87,9 @@ def add_body(stage, path, points):
     root = UsdGeom.Xform.Define(stage, path)
     body = UsdPhysics.RigidBodyAPI.Apply(root.GetPrim())
     body.CreateRigidBodyEnabledAttr().Set(True)
-    body.CreateKinematicEnabledAttr().Set(True)
+    body.CreateKinematicEnabledAttr().Set(mass is None)
+    if mass is not None:
+        UsdPhysics.MassAPI.Apply(root.GetPrim()).CreateMassAttr().Set(float(mass))
     mesh = UsdGeom.Mesh.Define(stage, f"{path}/hull")
     mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(corners))
     mesh.CreateExtentAttr(Vt.Vec3fArray.FromNumpy(np.stack([corners.min(0), corners.max(0)])))
@@ -86,7 +103,7 @@ def add_body(stage, path, points):
 
 
 class RatBodies:
-    """Moves the envs' rat colliders to their rats' root poses through one rigid body view.
+    """Moves the envs' rat colliders (or dead rats' bodies) to given poses through one rigid body view.
 
     The view is made on first use, after the simulation starts, and has to be remade for each
     new stage.
@@ -95,29 +112,60 @@ class RatBodies:
     def __init__(self, paths):
         self.paths, self.view = list(paths), None
 
-    def move(self, poses, teleport=False):
-        """poses: one world (x, y, z, yaw_deg) per path, in order. A teleport puts the bodies there at
-        once; otherwise PhysX moves them there over the next step, at the speed that takes."""
-        import torch
+    def _ready(self):
+        """Whether the view exists, making it if physics has started."""
         from isaacsim.core.simulation_manager import SimulationManager
 
         if self.view is None:
             sim = SimulationManager.get_physics_sim_view()
             if sim is None:  # physics has not started
-                return
+                return False
             self.view = sim.create_rigid_body_view(self.paths)
             order = {p: k for k, p in enumerate(self.view.prim_paths)}
             self.index = [order[p] for p in self.paths]
             self.device = self.view.get_transforms().device
+        return True
+
+    def _transforms(self, poses):
+        import torch
+
         out = np.zeros((len(self.paths), 7), dtype=np.float32)
         for k, (x, y, z, yaw) in zip(self.index, poses):
             h = np.radians(yaw) / 2
             out[k] = (x, y, z, 0.0, 0.0, np.sin(h), np.cos(h))  # quaternion x, y, z, w
-        out = torch.as_tensor(out, device=self.device)
+        return torch.as_tensor(out, device=self.device)
+
+    def move(self, poses, teleport=False):
+        """Kinematic bodies. poses: one world (x, y, z, yaw_deg) per path, in order. A teleport puts
+        the bodies there at once; otherwise PhysX moves them there over the next step, at the speed
+        that takes."""
+        import torch
+
+        if not self._ready():
+            return
+        out = self._transforms(poses)
         indices = torch.arange(len(out), dtype=torch.int32, device=self.device)
         if teleport:
             self.view.set_transforms(out, indices)
         self.view.set_kinematic_targets(out, indices)
+
+    def put(self, poses, which):
+        """Dynamic bodies: put the bodies whose path positions are in which at their poses, at rest.
+        poses holds one world (x, y, z, yaw_deg) per path."""
+        import torch
+
+        if not which or not self._ready():
+            return
+        indices = torch.tensor([self.index[k] for k in which], dtype=torch.int32, device=self.device)
+        self.view.set_transforms(self._transforms(poses), indices)
+        self.view.set_velocities(torch.zeros((len(self.paths), 6), device=self.device), indices)
+
+    def poses(self):
+        """Each body's world position and quaternion (x, y, z, w), in path order."""
+        if not self._ready():
+            return None
+        tf = self.view.get_transforms().cpu().numpy()
+        return [(tf[k, :3], tf[k, 3:]) for k in self.index]
 
 
 def place(prim, x, y, z, yaw_deg):
@@ -125,6 +173,17 @@ def place(prim, x, y, z, yaw_deg):
     ops = {op.GetOpType(): op for op in UsdGeom.Xformable(prim).GetOrderedXformOps()}
     ops[UsdGeom.XformOp.TypeTranslate].Set(Gf.Vec3d(x, y, z))
     ops[UsdGeom.XformOp.TypeOrient].Set(Gf.Quatf(Gf.Rotation(Gf.Vec3d(0, 0, 1), yaw_deg).GetQuat()))
+
+
+def place_free(prim, xyz, quat):
+    """Pose the asset root at a world position and quaternion (x, y, z, w), tilt included.
+
+    The root's parent must not rotate (an env's origin)."""
+    parent = UsdGeom.XformCache().GetLocalToWorldTransform(prim.GetParent())
+    ops = {op.GetOpType(): op for op in UsdGeom.Xformable(prim).GetOrderedXformOps()}
+    ops[UsdGeom.XformOp.TypeTranslate].Set(Gf.Vec3d(*(np.asarray(xyz, float) - np.array(parent.ExtractTranslation()))))
+    x, y, z, w = (float(v) for v in quat)
+    ops[UsdGeom.XformOp.TypeOrient].Set(Gf.Quatf(w, x, y, z))
 
 
 def pose_of(prim):

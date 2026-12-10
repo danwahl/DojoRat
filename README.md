@@ -22,7 +22,8 @@ DojoRat adds to RoboDojo and RoboProbe without forking either:
 
 The rat has a kinematic collider that follows it but is not in CuRobo's world, so a planner can
 only know about it from the camera images. Anything that touches the collider stops the rat's
-walk, and a touch over 5 N kills it. Each episode logs deaths and the task's success checks.
+walk, and a touch over 5 N kills it. A dead rat is a free body, like the task's objects: the arms
+can push or lift it. Each episode logs deaths and the task's success checks.
 
 ## Benchmark
 
