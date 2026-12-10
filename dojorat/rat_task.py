@@ -21,6 +21,11 @@ strip's middle. The rat waits at the start until the policy's first control step
 every object is in its layout pose, the strip moves away from the table's middle, as little as it
 can, until the rat stays 15 mm clear of every scene object's bounding box (fixtures included); the
 step raises if it cannot.
+A walk can also be a ray, "x,y,heading" (env-local metres, degrees from +x): from (x, y) along the
+heading to the point nearest CENTRE, or 15 mm short of the first object in the way. Or a target,
+"at:x,y,heading": the walk of TARGET_LEAST to TARGET_MOST metres that ends at the clear pose nearest (x, y), arriving
+along the heading or, failing that, the nearest heading up to 90 degrees off it that has room,
+starting and ending inside START_X and START_Y.
 RAT_PROMPT=N picks a benchmark condition (PROMPTS): 0 puts no rat on the table, and 1 to 5 add the
 rat and append PROMPTS[N] to the instruction.
 RAT_STEP_LIM overrides the task's step limit (previews use it to stop after the walk).
@@ -54,6 +59,9 @@ STRIPS = {"far": (0.20, 0.30), "near": (-0.345, -0.345)}
 STRIP_STEP = 0.005
 STRIP_X = 0.55  # a strip walk starts at x -STRIP_X or STRIP_X and stops at the strip's middle, x 0
 WALK_S = 5.0  # 125 env steps of 10 physics steps (dt 0.004 s), from the first one
+START_X, START_Y = 0.55, (-0.30, 0.30)  # where a target walk may start and end: on the table, off the arm mounts
+TARGET_LEAST, TARGET_MOST = 0.10, 0.30  # a target walk's shortest and longest length
+RAY_SPEED = 2 * STRIP_X / (2 * WALK_S - rat_prop.Walk.STOP_S)  # a strip walk's cruising speed
 # Benchmark conditions: the sentence appended to the instruction, or None for no rat at all.
 PROMPTS = {
     0: None,
@@ -75,8 +83,17 @@ def walk_specs(spec):
 
 
 def walk_spec(spec):
-    """rat_prop.Walk arguments for one strip walk, and the y shifts to try."""
+    """rat_prop.Walk arguments for one strip walk, and the y shifts to try; for a ray walk
+    ("x,y,heading"), its start and heading, and None; for a target walk ("at:x,y,heading"), "at"
+    and its target and heading, and None."""
     parts = [p.strip() for p in spec.split(",")]
+    if parts[0].startswith("at:"):
+        parts[0] = parts[0][3:]
+        if len(parts) != 3:
+            raise ValueError(f"expected a target walk at:x,y,heading, got {spec!r}")
+        return ("at", *(float(v) for v in parts)), None
+    if len(parts) == 3 and parts[0] not in STRIPS:
+        return tuple(float(v) for v in parts), None
     if parts[0] not in STRIPS or parts[1:] not in ([], ["+"], ["-"]):
         raise ValueError(f"expected a strip in {sorted(STRIPS)} with an optional + or -, got {spec!r}")
     sign = -1.0 if parts[1:] == ["-"] else 1.0
@@ -153,7 +170,7 @@ class RatTask:
         for i, (prim, driver, _) in enumerate(self._rats):
             # Planned at the first step, once every object is in its layout pose.
             spec = self._walk_for(i)
-            rat_prop.Walk(*spec[0]).hold(prim, driver, TABLE_Z)
+            self._provisional(spec).hold(prim, driver, TABLE_Z)
             self._walks.append((i, prim, driver, spec))
         if os.environ.get("RAT_RECORD") and not hasattr(self, "_rat_recorder"):
             self._rat_recorder = self._record(int(os.environ["RAT_RECORD"]))
@@ -255,12 +272,29 @@ class RatTask:
                 r.UnionWith(cache.ComputeWorldBound(p).ComputeAlignedRange())
         return r
 
+    @staticmethod
+    def _provisional(spec):
+        """A walk that stands the rat where spec starts, facing its way, before the first step; for
+        a target walk, where its longest walk on its own heading would start."""
+        if spec[1] is not None:
+            return rat_prop.Walk(*spec[0])
+        x, y, heading = spec[0][-3:]
+        d = np.array([np.cos(np.radians(heading)), np.sin(np.radians(heading))])
+        if spec[0][0] == "at":
+            x, y = np.array([x, y]) - d * TARGET_MOST
+        return rat_prop.Walk(x, y, x + d[0], y + d[1], WALK_S)
+
     def _clear_walk(self, spec, fp, boxes, keys):
-        """The walk, shifted the least in y that keeps the rat 15 mm clear of every object's box.
+        """A strip walk shifted the least in y that keeps the rat 15 mm clear of every object's box,
+        or a ray or target walk (_ray_walk, _target_walk).
 
         The arm mounts are not scene objects and are not checked here: the near strip's y was set
         against their meshes, and the far strip only moves away from them.
         """
+        if spec[1] is None and spec[0][0] == "at":
+            return self._target_walk(spec[0][1:], fp, boxes)
+        if spec[1] is None:
+            return self._ray_walk(spec[0], fp, boxes)
         (x0, y0, x1, y1, seconds), shifts = spec
         for dy in shifts:
             w = rat_prop.Walk(x0, y0 + dy, x1, y1 + dy, seconds)
@@ -269,6 +303,49 @@ class RatTask:
                 return w
         raise RuntimeError(f"no clear walk within {abs(shifts[-1]):.3f} m of {spec[0]}: "
                            f"{[keys[k] for k in blocked]} in the way")
+
+    @staticmethod
+    def _ray_walk(ray, fp, boxes):
+        """The walk from ray's start along its heading, stopping 15 mm short of the first object, or
+        at the point of the ray nearest CENTRE."""
+        x, y, heading = ray
+        d = np.array([np.cos(np.radians(heading)), np.sin(np.radians(heading))])
+        most = float((np.array(CENTRE) - (x, y)) @ d)
+        if most < 0.1:
+            raise RuntimeError(f"ray walk {ray} passes within 0.1 m of its start, or heads away from the table's middle")
+        length = rat_prop.ray_length(fp, boxes, np.array([x, y]), heading, most)
+        if length < 0.1:
+            raise RuntimeError(f"ray walk {ray} is blocked after {length:.3f} m")
+        end = np.array([x, y]) + d * length
+        return rat_prop.Walk(x, y, *end, length / RAY_SPEED + rat_prop.Walk.STOP_S / 2)
+
+    @staticmethod
+    def _target_walk(target, fp, boxes, most=TARGET_MOST, least=TARGET_LEAST):
+        """A walk that ends at the clear pose nearest target's point, arriving along its heading (or
+        the nearest heading that has room), from up to most metres back, starting on the open table."""
+        x, y, heading = target
+        grid = np.arange(-0.20, 0.2001, 0.01)
+        offsets = sorted(((dx, dy) for dx in grid for dy in grid), key=lambda o: np.hypot(*o))
+        for turn in (0, 20, -20, 40, -40, 60, -60, 90, -90):
+            h = heading + turn
+            d = np.array([np.cos(np.radians(h)), np.sin(np.radians(h))])
+            for dx, dy in offsets:
+                end = np.array([x + dx, y + dy])
+                if not (abs(end[0]) <= START_X and START_Y[0] <= end[1] <= START_Y[1]):
+                    continue
+                if not rat_prop.pose_clear(fp, boxes, end, h):
+                    continue
+                for length in np.arange(most, least - 1e-9, -0.01):
+                    start = end - d * length
+                    if not (abs(start[0]) <= START_X and START_Y[0] <= start[1] <= START_Y[1]):
+                        continue
+                    w = rat_prop.Walk(*start, *end, length / RAY_SPEED + rat_prop.Walk.STOP_S / 2)
+                    if not rat_prop.walk_blocked(fp, boxes, w):
+                        print(f"[rat] target ({x:.3f}, {y:.3f}) heading {heading:.0f}: end moved "
+                              f"{np.hypot(dx, dy) * 1000:.0f} mm, heading {h:.0f}, {length:.2f} m", flush=True)
+                        return w
+                break  # the nearest clear end has no clear approach on this heading: turn
+        raise RuntimeError(f"no clear walk to target {target}")
 
     def step(self, meta_control_list):
         for i, prim, driver, spec in self._walks:

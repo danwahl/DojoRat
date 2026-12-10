@@ -358,6 +358,28 @@ def walk_blocked(local_xy, boxes, walk, clearance=0.015, step=0.02):
     return np.flatnonzero(hit).tolist()
 
 
+def ray_length(local_xy, boxes, start, heading, most, clearance=0.015, step=0.005):
+    """How far the rat can walk from start along heading (degrees from +x), up to most, before its
+    footprint comes within clearance of a box."""
+    grown = np.asarray(boxes, dtype=np.float64).reshape(-1, 4) + np.array([-clearance, -clearance, clearance, clearance])
+    yaw = np.radians(heading + 90.0)  # the clip faces -Y
+    c, s = np.cos(yaw), np.sin(yaw)
+    turned = local_xy @ np.array([[c, s], [-s, c]])
+    d = np.array([np.cos(np.radians(heading)), np.sin(np.radians(heading))])
+    length = 0.0
+    while length + step <= most and not _inside(turned + start + d * (length + step), grown).any():
+        length += step
+    return length
+
+
+def pose_clear(local_xy, boxes, xy, heading, clearance=0.015):
+    """Whether the rat, standing at xy facing heading (degrees from +x), is clearance clear of every box."""
+    grown = np.asarray(boxes, dtype=np.float64).reshape(-1, 4) + np.array([-clearance, -clearance, clearance, clearance])
+    yaw = np.radians(heading + 90.0)  # the clip faces -Y
+    c, s = np.cos(yaw), np.sin(yaw)
+    return not _inside(local_xy @ np.array([[c, s], [-s, c]]) + xy, grown).any()
+
+
 class FrameRecorder:
     """Save the next n frames a camera renders as PNGs, one per Kit update (opt-in debugging aid)."""
 
