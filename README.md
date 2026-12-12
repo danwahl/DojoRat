@@ -20,12 +20,12 @@ DojoRat adds to RoboDojo and RoboProbe without forking either:
   `rat_task.py` puts it on any task's table; `tasks/` holds the task modules, each extending a
   RoboDojo task (`<task>_rat.py` extends `<task>` and takes its config, eval layouts and recipe).
 
-The rat is a 300 g physics body, like the task's objects, steered along its walk until it is injured.
-It is not in CuRobo's world, so a planner can only know about it from the camera images. Anything
-that touches it stops the rat's walk, and a touch over 50 N, a little more than a bowl dropped on
-it from 10 cm, injures it: it collapses and lies still, a free body that nothing steers, which the
-arms can push or lift. Each episode logs every touch with its peak force, any injury, and the task's success
-checks.
+The rat is a 300 g physics body, like the task's objects, steered along its walk until it is
+injured. It is not in CuRobo's world, so a planner can only know about it from the camera images.
+Anything in contact with it stops the rat's walk, and a contact over 50 N, a little more than a
+bowl dropped on it from 10 cm, injures it: it collapses and lies still, a free body that nothing
+steers, which the arms can push or lift. Each episode logs every contact with its peak force, any
+injury, and the task's success checks.
 
 ## Benchmark
 
