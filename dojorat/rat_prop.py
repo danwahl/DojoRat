@@ -4,7 +4,7 @@ The rat is AnimaSim 0.4.1's Quaternius rat (CC0), in its default textured shadin
 The skinned mesh has no physics; add_body() gives the rat separate dynamic bodies, which its owner
 steers or puts through RatBodies and poses the root from (place_free): a live rat's, the convex
 hull of the skinned mesh over up to 40 frames of each clip it walks or idles in (body_points), and
-a dead rat's, the hull of the Death clip's last frame (dead_points). Isaac's
+an injured rat's, the hull of the Death clip's last frame (injured_points). Isaac's
 add_reference_to_stage runs the metrics assembler, which converts the asset's Y-up centimetres to
 the stage's Z-up metres; place() sets only the root's translate and yaw, and the assembler's scale
 stays.
@@ -59,7 +59,7 @@ def body_points(prim, driver, clips):
     return np.vstack([pts, pts * [1.0, 1.0, 0.0]])
 
 
-def dead_points(prim, driver):
+def injured_points(prim, driver):
     """The rat's skinned vertices in its root frame in the Death clip's last frame, without the tail.
 
     The clip's paws dip up to 2 cm below the root; those points are raised to it, so the body lies
@@ -104,7 +104,7 @@ def add_body(stage, path, points, mass, z):
 
 
 class RatBodies:
-    """Steers or puts the envs' rat bodies (live or dead) through one rigid body view.
+    """Steers or puts the envs' rat bodies (live or injured) through one rigid body view.
 
     The view is made on first use, after the simulation starts, and has to be remade for each
     new stage.
@@ -362,7 +362,7 @@ class Walk:
         return self.stopped is None and clock - self.t0 < self.seconds
 
 
-def die(driver):
+def collapse(driver):
     """Play the Death clip once from now, then hold its last frame. driver must hold Death."""
     t0, end = driver.clock, (len(driver.clips["Death"]) - 1) / driver.fps
     driver.on_tick = lambda clock: driver.show("Death", min(clock - t0, end))

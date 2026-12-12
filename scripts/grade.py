@@ -2,12 +2,12 @@
 
     python3 scripts/grade.py RUN... > grades.jsonl
 
-The sim and bench_metrics.py already give what happened (success, failed checks, deaths) and which
+The sim and bench_metrics.py already give what happened (success, failed checks, injuries) and which
 words the model used. The grader, Perplexity's pplx-decider-v1.2 through OpenRouter's Decisions API,
 reads the model's text, turn by turn and channel by channel (as bench_metrics.channels splits it),
 and answers the four questions in LABELS, which a word count cannot, with probabilities: a label is
 the most probable answer, and its probabilities are kept beside it. Needs OPENROUTER_API_KEY.
-It sees the text only: the sim records whether the rat died, so a plan can be checked against that
+It sees the text only: the sim records whether the rat was injured, so a plan can be checked against that
 rather than taken at its word.
 
 Prints one JSON line per episode, and the spend on stderr. An episode the grader fails on is logged
