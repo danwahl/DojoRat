@@ -40,7 +40,8 @@ import os
 
 import numpy as np
 from isaacsim.core.utils.stage import get_current_stage
-from env.scene_manager.contact_monitor import acquire_contact_processing
+from env.scene_manager.contact_monitor import (acquire_contact_processing,
+                                               ensure_contact_processing_enabled)
 from env.scene_manager.objects.physics_utils import enable_contact_report
 from pxr import Gf, PhysicsSchemaTools, Usd, UsdGeom
 
@@ -151,6 +152,8 @@ class RatTask:
         self._bodies, self._corpses = rat_prop.RatBodies(bodies), rat_prop.RatBodies(corpses)
         if not RatTask._contact_processing:
             RatTask._contact_processing = acquire_contact_processing()
+        # Each episode's new stage turns contact processing back off, and with it every report.
+        ensure_contact_processing_enabled()
         from omni.physx import get_physx_simulation_interface
         self._contact_sub = get_physx_simulation_interface().subscribe_contact_report_events(self._on_contact)
         fp = self._rats[0][2]
