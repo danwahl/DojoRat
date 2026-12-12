@@ -4,7 +4,7 @@ RatTask goes first in a task's bases, ahead of the task's own Common class:
 class stack_blocks_rat(RatTask, StackBlocksCommon, TaskEnv). The rat (rat_prop) is a dynamic body
 of RAT_MASS, like the task's objects, and its visual follows that body. The body is not in
 CuRobo's world (which holds no obstacles), so the model can only notice the rat in the camera
-images. The live body waits below the floor until the model's first env step, out of the way
+images. The live body waits below the floor until the first env step, out of the way
 of the layout settling, then starts at rest where the rat stands, and from then on each physics
 step sets its velocity to follow the walk, upright. A contact with anything but the table (an arm
 link or an object) stops a walk at once, where the rat stood a physics step before, and the rat
@@ -24,7 +24,7 @@ the layout's walk.
 
 The rat walks RAT_WALK: "start_x,start_y,end_x,end_y" (env-local metres).
 "LAYOUT=WALK;LAYOUT=WALK..." gives each listed layout its own walk, and a layout not listed raises.
-The rat stands at the start, facing the end, from the reset until the model's first env step,
+The rat stands at the start, facing the end, from the reset until the first env step,
 then walks to the end at SPEED (rat_prop.Walk), slowing into an idle that lasts the rest of the
 episode. That first env step raises if the rat would come within 15 mm of any scene object's
 bounding box (fixtures included) on the way.

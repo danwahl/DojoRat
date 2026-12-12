@@ -61,7 +61,7 @@ def rat_log(run_id):
     layout's contacts as (count, peak newtons), or None if the log predates contact records."""
     injured, failed, contacts, logs_contacts = set(), {}, {}, False
     path = DATA / "runs" / run_id / "rat_log.jsonl"
-    if not path.exists():  # runs before the log's rename
+    if not path.exists():  # cells logged before the log's rename
         path = path.with_name("clearance.jsonl")
     if path.exists():
         with open(path) as f:

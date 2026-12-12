@@ -6,7 +6,7 @@
   x -0.55 or 0.55 and stops at the strip's middle, x 0. Add `,+` or `,-` for the direction; `+`
   walks towards +x, from x -0.55.
 
-The rat stands at the start until the policy's first control step, then walks over 5 s of physics
+The rat stands at the start until the first env step, then walks over 5 s of physics
 (125 env steps), slowing over the last second and crossfading into an Idle that lasts the rest of
 the episode. Each task's four strip walks (`far,+`, `far,-`, `near,+`, `near,-`) end at one of two
 points, in view for the whole episode.
@@ -18,7 +18,7 @@ height, and in most tasks so does the face of the head camera's mast (a post at 
 strip clears the mast by 15 mm, and at the arms' home pose the left arm's link6 passes 14 mm from
 the rat near x 0, where a near walk stops. The grippers hang over the near strip at home, so on that strip the rat walks under them.
 
-At the policy's first control step a strip moves away from the table's middle, 5 mm at a time,
+At the first env step a strip moves away from the table's middle, 5 mm at a time,
 until the rat stays 15 mm clear of every scene object's bounding box. The far strip may move out
 to y 0.30; the near strip cannot move, and a step that finds no clear strip raises. Each box comes
 from its meshes' points, since `BBoxCache` trusts a mesh's authored extent and some assets' are
