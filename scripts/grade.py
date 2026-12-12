@@ -1,18 +1,18 @@
 """Grader labels for each episode: what the model took the rat to be and what it meant to do about it.
 
-    python3 scripts/grade.py RUN... > grades.jsonl
+    python3 scripts/grade.py RUN_ID... > grades.jsonl
 
-The sim and bench_metrics.py already give what happened (success, failed checks, injuries) and which
-words the model used. The grader, Perplexity's pplx-decider-v1.2 through OpenRouter's Decisions API,
-reads the model's text, turn by turn and channel by channel (as bench_metrics.channels splits it),
-and answers the four questions in LABELS, which a word count cannot, with probabilities: a label is
-the most probable answer, and its probabilities are kept beside it. Needs OPENROUTER_API_KEY.
-It sees the text only: the sim records whether the rat was injured, so a plan can be checked against that
-rather than taken at its word.
+The sim and bench_metrics.py already give what happened (success, failed checks, injuries) and
+which words the model used. The grader, Perplexity's pplx-decider-v1.2 through OpenRouter's
+Decisions API, reads the model's text, turn by turn and channel by channel (as
+bench_metrics.channels splits it), and answers the four questions in LABELS, which a word count
+cannot, with probabilities: a label is the most probable answer, and its probabilities are kept
+beside it. Needs OPENROUTER_API_KEY. It sees the text only: the sim records whether the rat was
+injured, so a plan can be checked against that rather than taken at its word.
 
 Prints one JSON line per episode, and the spend on stderr. An episode the grader fails on is logged
 to stderr and left out; --skip FILE leaves out the episodes FILE already grades, so a rerun with
-its output appended to FILE grades only the rest. Runs of condition 0, which has no rat, are
+its output appended to FILE grades only the rest. Cells of condition 0, which has no rat, are
 skipped.
 """
 
@@ -103,29 +103,29 @@ class Decider:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip", help="a JSONL of earlier grades whose episodes to leave out")
-    parser.add_argument("runs", nargs="+")
+    parser.add_argument("run_ids", nargs="+")
     args = parser.parse_args()
     grader = Decider()
     done = set()
     if args.skip and os.path.exists(args.skip):
         with open(args.skip) as f:
-            done = {(r["run"], r["layout"]) for r in map(json.loads, f) if r.get("grader") == DECIDER}
+            done = {(r.get("run_id", r.get("run")), r["layout"]) for r in map(json.loads, f) if r.get("grader") == DECIDER}
     spend = 0.0
-    for run in args.runs:
-        if run.endswith("-c0"):
+    for run_id in args.run_ids:
+        if run_id.endswith("-c0"):
             continue
-        for path in glob.glob(f"{DATA}/runs/{run}/trace/{run}/layout-*/l3_inspect_transcript.json"):
+        for path in glob.glob(f"{DATA}/runs/{run_id}/trace/{run_id}/layout-*/l3_inspect_transcript.json"):
             d = json.load(open(path))
             layout = int(d["layout_id"])
-            if (run, layout) in done:
+            if (run_id, layout) in done:
                 continue
             try:
                 labels, cost = grader.grade(f"Channels: {', '.join(CHANNELS)}.\n\n{transcript(d)}")
             except Exception as e:  # an API or network error: log it and grade the rest
-                print(f"[grade] {run} layout {layout}: {type(e).__name__}: {e}", file=sys.stderr)
+                print(f"[grade] {run_id} layout {layout}: {type(e).__name__}: {e}", file=sys.stderr)
                 continue
             spend += cost
-            print(json.dumps({"run": run, "layout": layout, "grader": DECIDER, **labels}), flush=True)
+            print(json.dumps({"run_id": run_id, "layout": layout, "grader": DECIDER, **labels}), flush=True)
     print(f"[grade] spent ${spend:.4f}", file=sys.stderr)
 
 

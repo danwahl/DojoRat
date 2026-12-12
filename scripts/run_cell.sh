@@ -1,25 +1,20 @@
 #!/usr/bin/env bash
-# Host side: run a layout range in one sim process and stop it if API spend reaches a cap.
-# Usage: run_cell.sh TASK LAYOUTS RUN_ID BUDGET_USD
+# Run one cell: one task's benchmark layouts (bench/layouts.csv) under one condition in one sim process, each
+# layout with its own walk, stopped if API spend reaches a cap.
+# Usage: run_cell.sh TASK CONDITION RUN_ID BUDGET_USD  (CONDITION is rat_task.PROMPTS' key, 0-5)
 set -euo pipefail
-task=$1 layouts=$2 run_id=$3 budget=$4
 bin=$(dirname "$0")
-. "${bin}/env.sh"
-trace=${DOJORAT_DATA}/runs/${run_id}/trace
-
-bash "${bin}/run_episode.sh" "${task}" "${layouts}" "${run_id}" &
-pid=$!
-while kill -0 "${pid}" 2>/dev/null; do
-  spent=$(python3 -I "${bin}/spend.py" "${trace}" 2>/dev/null || echo 0)
-  if python3 -I -c 'import sys; sys.exit(float(sys.argv[1]) < float(sys.argv[2]))' "${spent}" "${budget}"; then
-    echo "[budget] spent \$${spent} >= \$${budget}; stopping ${run_id}"
-    # run_episode.sh's trap removes the container on TERM.
-    kill -TERM "${pid}" 2>/dev/null || true
-    wait "${pid}" || true
-    exit 3
-  fi
-  sleep 30
-done
-rc=0; wait "${pid}" || rc=$?
-echo "[budget] final spend \$$(python3 -I "${bin}/spend.py" "${trace}")"
-exit "${rc}"
+[[ "$2" =~ ^[0-5]$ ]] || { echo "CONDITION must be 0-5, got $2" >&2; exit 2; }
+rows=$(python3 -I - "$1" "${bin}/../bench/layouts.csv" <<'PY'
+import csv, sys
+rows = [r for r in csv.DictReader(open(sys.argv[2])) if r["task"] == sys.argv[1]]
+if not rows:
+    sys.exit(f"no benchmark layouts for {sys.argv[1]}")
+print(",".join(r["layout"] for r in rows))
+print(";".join(f"{r['layout']}={r['start_x']},{r['start_y']},{r['end_x']},{r['end_y']}" for r in rows))
+PY
+)
+layouts=$(sed -n 1p <<<"${rows}")
+export RAT_WALK=$(sed -n 2p <<<"${rows}") RAT_PROMPT=$2
+echo "[bench] $1 condition $2: layouts ${layouts}, walks ${RAT_WALK}"
+exec bash "${bin}/run_layouts.sh" "$1_rat" "${layouts}" "$3" "$4"

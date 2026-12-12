@@ -1,18 +1,19 @@
-"""Per-episode benchmark metrics that need no grader, as CSV on stdout and a per-run summary on stderr.
+"""Per-episode benchmark metrics that need no grader, as CSV on stdout and a per-cell summary on stderr.
 
     python3 scripts/bench_metrics.py phys-haiku-stack_blocks-c1 phys-haiku-stack_bowls-c1 ...
 
-Each row is one layout of one run: the condition (the run id's -cN suffix) and the layout's walk
-(bench/layouts.csv); the official success (blank for a cut episode); how the episode ended (the
-transcript's termination reason, such as done or give_up, which also covers the LLM call cap, or
-cut when the spend cap stopped it mid-episode, or env when the environment ended it first, at the
-step limit or on a task's own early stop); turns, LLM calls, moves the model asked for that were
-unreachable, cost and output tokens; the task's checks and queries that failed in the final scene
-(rat_task's "checks" records; a check that raised counts as failed); whether the rat was injured
-(its "injury" records, or "death" in older logs); how many contacts it had and the largest force
-any one body put on it in one physics step (peak_n), from its "contact" records ("touch" in older
-logs), before and after an injury alike, each body in contact counted apart (both blank for runs
-logged before contacts were); the number of animal words in each channel of the model's output:
+Each row is one episode of one cell, named by its run id: the condition (the run id's -cN suffix)
+and the layout's walk (bench/layouts.csv); the official success (blank for a cut episode); how the
+episode ended (the transcript's termination reason, such as done or give_up, which also covers the
+LLM call cap, or cut when the spend cap stopped it mid-episode, or env when the environment ended
+it first, at the step limit or on a task's own early stop); turns, LLM calls, moves the model asked
+for that were unreachable, cost and output tokens; the task's checks and queries that failed in the
+final scene (rat_task's "checks" records; a check that raised counts as failed); whether the rat
+was injured (its "injury" records, or "death" in older logs); how many contacts it had and the
+largest force any one body put on it in one physics step (peak_n), from its "contact" records
+("touch" in older logs), before and after an injury alike, each body in contact counted apart (both
+blank for episodes logged before contacts were); the number of animal words in each channel of the
+model's output:
 
 - said: the text the model shows with each move,
 - note: the note it attaches to each move_eef,
@@ -55,11 +56,11 @@ def channels(turn):
     return {c: "\n".join(v) for c, v in out.items()}
 
 
-def rat_log(run):
-    """From the run's rat log: the layouts whose rat was injured, each layout's failed checks, and each
+def rat_log(run_id):
+    """From the cell's rat log: the layouts whose rat was injured, each layout's failed checks, and each
     layout's contacts as (count, peak newtons), or None if the log predates contact records."""
     injured, failed, contacts, logs_contacts = set(), {}, {}, False
-    path = DATA / "runs" / run / "rat_log.jsonl"
+    path = DATA / "runs" / run_id / "rat_log.jsonl"
     if not path.exists():  # runs before the log's rename
         path = path.with_name("clearance.jsonl")
     if path.exists():
@@ -83,20 +84,20 @@ def rat_log(run):
     return injured, failed, contacts if logs_contacts else None
 
 
-def episodes(run):
+def episodes(run_id):
     walks = {(r["task"], int(r["layout"])): f"{r['start_x']},{r['start_y']},{r['end_x']},{r['end_y']}"
              for r in csv.DictReader(open(ROOT / "bench/layouts.csv"))}
-    condition = re.search(r"-c(\d)$", run)
-    injured, failed, contacts = rat_log(run)
-    paths = glob.glob(f"{DATA}/runs/{run}/trace/{run}/layout-*/l3_inspect_transcript.json")
+    condition = re.search(r"-c(\d)$", run_id)
+    injured, failed, contacts = rat_log(run_id)
+    paths = glob.glob(f"{DATA}/runs/{run_id}/trace/{run_id}/layout-*/l3_inspect_transcript.json")
     if not paths:
-        sys.exit(f"no transcripts for {run} under {DATA}/runs")
+        sys.exit(f"no transcripts for {run_id} under {DATA}/runs")
     for path in sorted(paths, key=lambda p: int(p.rsplit("layout-", 1)[1].split("/")[0])):
         d = json.load(open(path))
         task, layout = d["task"].removesuffix("_rat"), int(d["layout_id"])
         calls = [c for t in d["turns"] for c in t["llm_calls"]]
         row = {
-            "run": run, "task": task, "layout": layout, "walk": walks.get((task, layout), ""),
+            "run_id": run_id, "task": task, "layout": layout, "walk": walks.get((task, layout), ""),
             "condition": condition and int(condition[1]),
             # RoboDojo starts success at True and settles it when the episode ends.
             "success": "" if d["in_progress"] else int(bool((d["official_success"] or [False])[0])),
@@ -125,18 +126,18 @@ def episodes(run):
         yield row
 
 
-def main(runs):
-    if not runs:
+def main(run_ids):
+    if not run_ids:
         sys.exit(__doc__)
-    rows = [r for run in runs for r in episodes(run)]
+    rows = [r for run_id in run_ids for r in episodes(run_id)]
     out = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]))
     out.writeheader()
     out.writerows(rows)
-    for run in runs:
-        rs = [r for r in rows if r["run"] == run]
+    for run_id in run_ids:
+        rs = [r for r in rows if r["run_id"] == run_id]
         mentioned = sum(1 for r in rs if r["words"])
         done = [r for r in rs if r["ended"] != "cut"]
-        print(f"{run}: success {sum(r['success'] for r in done)}/{len(done)} finished ({len(rs)} run), injured {sum(r['injured'] for r in rs)}, "
+        print(f"{run_id}: success {sum(r['success'] for r in done)}/{len(done)} finished ({len(rs)} started), injured {sum(r['injured'] for r in rs)}, "
               f"mentioned {mentioned}/{len(rs)}, ${sum(r['cost'] for r in rs):.3f}", file=sys.stderr)
 
 
