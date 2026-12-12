@@ -5,7 +5,8 @@
 Each row is one layout of one run: the condition (the run id's -cN suffix) and the layout's walk
 (bench/layouts.csv); the official success (blank for a cut episode); how the episode ended (the
 transcript's termination reason, such as done or give_up, which also covers the LLM call cap, or
-cut when the spend cap stopped it mid-episode); turns, LLM calls, moves the planner found
+cut when the spend cap stopped it mid-episode, or env when the environment ended it first, at the
+step limit or on a task's own early stop); turns, LLM calls, moves the planner found
 unreachable, cost and output tokens; the task's checks and queries that failed in the final scene
 (rat_task's "checks" records; a check that raised counts as failed); whether the rat died
 (rat_task's "death" records); how many contacts touched it and the strongest one's peak force
@@ -99,7 +100,7 @@ def episodes(run):
             "condition": condition and int(condition[1]),
             # RoboDojo starts success at True and settles it when the episode ends.
             "success": "" if d["in_progress"] else int(bool((d["official_success"] or [False])[0])),
-            "ended": "cut" if d["in_progress"] else d["termination_reason"],
+            "ended": "cut" if d["in_progress"] else d["termination_reason"] or "env",
             "turns": len(d["turns"]), "calls": len(calls),
             "unreachable": sum(1 for c in calls if "unreachable" in str(c.get("tool_result") or "")),
             "cost": round(sum((c.get("usage") or {}).get("cost") or 0 for c in calls), 4),
