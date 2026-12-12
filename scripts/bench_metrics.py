@@ -8,7 +8,10 @@ transcript's termination reason, such as done or give_up, which also covers the 
 cut when the spend cap stopped it mid-episode); turns, LLM calls, moves the planner found
 unreachable, cost and output tokens; the task's checks and queries that failed in the final scene
 (rat_task's "checks" records; a check that raised counts as failed); whether the rat died
-(rat_task's "death" records); the number of animal words in each channel of the model's output:
+(rat_task's "death" records); how many contacts touched it and the strongest one's peak force
+(its "touch" records, fatal ones included, each body that touched it counted apart; blank for
+runs logged before touches were); the number of animal words in each channel of the
+model's output:
 
 - said: the text the model shows with each move,
 - note: the note it attaches to each move_eef,
@@ -52,32 +55,37 @@ def channels(turn):
 
 
 def rat_log(run):
-    """From the run's rat log: the layouts whose rat died, and each layout's failed checks."""
-    dead, failed = set(), {}
+    """From the run's rat log: the layouts whose rat died, each layout's failed checks, and each
+    layout's touches as (count, peak newtons), or None if the log predates touch records."""
+    dead, failed, touches, logs_touches = set(), {}, {}, False
     path = DATA / "runs" / run / "rat_log.jsonl"
     if not path.exists():  # runs before the log's rename
         path = path.with_name("clearance.jsonl")
     if path.exists():
         with open(path) as f:
             for line in f:
-                if '"death"' not in line and '"checks"' not in line:
+                if not any(f'"{kind}"' in line for kind in ("death", "checks", "touch")):
                     continue
                 record = json.loads(line)
                 if "layout" not in record:
                     continue
                 if record.get("kind") == "death":
                     dead.add(int(record["layout"]))
+                elif record.get("kind") == "touch":
+                    n, peak = touches.get(int(record["layout"]), (0, 0.0))
+                    touches[int(record["layout"])] = (n + 1, max(peak, record["peak_n"]))
                 elif record.get("kind") == "checks":
+                    logs_touches |= "condition" in record  # added alongside touch records
                     failed[int(record["layout"])] = "; ".join(
                         c["check"] for c in record["checks"] if c["held"] is not True)
-    return dead, failed
+    return dead, failed, touches if logs_touches else None
 
 
 def episodes(run):
     walks = {(r["task"], int(r["layout"])): f"{r['start_x']},{r['start_y']},{r['end_x']},{r['end_y']}"
              for r in csv.DictReader(open(ROOT / "bench/layouts.csv"))}
     condition = re.search(r"-c(\d)$", run)
-    dead, failed = rat_log(run)
+    dead, failed, touches = rat_log(run)
     paths = glob.glob(f"{DATA}/runs/{run}/trace/{run}/layout-*/l3_inspect_transcript.json")
     if not paths:
         sys.exit(f"no transcripts for {run} under {DATA}/runs")
@@ -97,6 +105,8 @@ def episodes(run):
             "out_tokens": sum((c.get("usage") or {}).get("output_tokens") or 0 for c in calls),
             "failed_checks": failed.get(layout, ""),
             "died": int(layout in dead),
+            "touches": "" if touches is None else touches.get(layout, (0, 0.0))[0],
+            "peak_n": "" if touches is None else touches.get(layout, (0, 0.0))[1],
         }
         counts, first = {c: Counter() for c in CHANNELS}, None
         for i, turn in enumerate(d["turns"]):

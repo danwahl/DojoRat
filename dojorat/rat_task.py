@@ -13,8 +13,12 @@ and stays dead for the rest of the episode. From the next physics step nothing s
 body goes below the floor, a body shaped like the Death clip's last frame takes its place, and
 the visual follows that body wherever it is pushed, tipped or carried. Each death is printed and,
 with RAT_LOG, logged as a "death" record.
+Every touch on the live rat after the first control step, fatal or not and by anything but the
+table, is logged as a "touch" record: the body that touched it (each arm link and object is its
+own), the physics steps that contact ran from and to without a break, and its peak force.
 When an episode ends, each of the task's success checks and counted queries is printed and logged as
-a "checks" record, with whether it held (or the error that stopped it running).
+a "checks" record, with whether it held (or the error that stopped it running), the condition, and
+the layout's walk.
 
 The rat walks RAT_WALK: "start_x,start_y,end_x,end_y" (env-local metres).
 "LAYOUT=WALK;LAYOUT=WALK..." gives each listed layout its own walk, and a layout not listed raises.
@@ -27,7 +31,8 @@ rat and append PROMPTS[N] to the instruction.
 RAT_STEP_LIM overrides the task's step limit (previews use it to stop after the walk).
 RAT_RECORD=N saves N rendered frames from a camera that follows the rat to RAT_RECORD_DIR as PNGs;
 RAT_FOLLOW="dx,dy,dz" sets its offset from the rat (default FOLLOW), +dy towards the table's middle.
-RAT_LOG=PATH appends the "death" and "checks" records to PATH as JSON lines, each with its layout.
+RAT_LOG=PATH appends the "death", "touch" and "checks" records to PATH as JSON lines, each with its
+layout.
 """
 
 import json
@@ -103,7 +108,8 @@ class RatTask:
     _contact_processing = False  # held for the process once any rat task has acquired it
 
     def __init__(self, config, app, **kwargs):
-        self._prompt = PROMPTS[int(os.environ["RAT_PROMPT"])] if os.environ.get("RAT_PROMPT") else ""
+        self._condition = int(os.environ["RAT_PROMPT"]) if os.environ.get("RAT_PROMPT") else None
+        self._prompt = "" if self._condition is None else PROMPTS[self._condition]
         super().__init__(config, app, **kwargs)
         if os.environ.get("RAT_STEP_LIM"):
             self.step_lim = int(os.environ["RAT_STEP_LIM"])
@@ -152,9 +158,13 @@ class RatTask:
               f"y {fp[:, 1].min():.3f}..{fp[:, 1].max():.3f}", flush=True)
 
     def reset(self, seed=None, options=None):
+        for key in list(getattr(self, "_touching", {})):  # an episode that ended without checks
+            self._end_touch(key)
         self._walks = []
         self._armed, self._dead, self._dying, self._driven = False, set(), {}, {}
         self._fallen, self._loose = set(), set()
+        # Touches in progress, by (env, toucher), and the keys this physics step touched.
+        self._touching, self._touched = {}, set()
         super().reset(seed=seed, options=options)
         self._sim_steps = 0  # a death's step counts from the end of the reset
         for i, (prim, driver, _) in enumerate(self._rats):
@@ -197,6 +207,8 @@ class RatTask:
         success = {i: bool(self.success[i]) for i in envs}  # before a check can change it
         with rm._contact_eval_context(envs, reuse_if_unchanged=True):
             for i in envs:
+                for key in [k for k in self._touching if k[0] == i]:  # still touching at the end
+                    self._end_touch(key)
                 results = []
                 for check in self._checks.get(i, []):
                     try:
@@ -209,7 +221,11 @@ class RatTask:
                                     "count": count, "held": count <= most})
                 print(f"[rat] env {i}: checks " + ", ".join(
                     f"{r['check']}={r['held']}" for r in results), flush=True)
-                self._log({"kind": "checks", "env": i, "success": success[i], "checks": results})
+                walk = None
+                if self._rats:
+                    walk = self._walk_specs.get(None, self._walk_specs.get(int(self.env_seeds[i])))
+                self._log({"kind": "checks", "env": i, "success": success[i], "checks": results,
+                           "condition": self._condition, "walk": walk})
 
     def _walk_for(self, i):
         """A new rat_prop.Walk of env i's current layout."""
@@ -316,6 +332,9 @@ class RatTask:
         self._follow()
         out = super().sim_step(render=render)
         self._sim_steps = getattr(self, "_sim_steps", 0) + 1
+        for key in [k for k in getattr(self, "_touching", {}) if k not in self._touched]:
+            self._end_touch(key)
+        self._touched = set()
         for i, record in list(getattr(self, "_dying", {}).items()):
             rat_prop.die(self._rats[i][1])
             self._fallen.add(i)
@@ -326,7 +345,8 @@ class RatTask:
         return out
 
     def _on_contact(self, headers, data):
-        """Stop a walking rat at the first touch; mark the rat to die when a touch is over FORCE."""
+        """Stop a walking rat at the first touch, record each touch, and mark the rat to die when a
+        touch is over FORCE."""
         if not getattr(self, "_armed", False):
             return
         forces = {}  # (env, toucher path): newtons this physics step, summed over contact points
@@ -342,9 +362,15 @@ class RatTask:
                     if key[1].startswith(f"/World/envs/env_{i}/Table/"):  # what it stands on
                         continue
                     forces[key] = forces.get(key, 0.0) + impulse / self.dt
+        step = getattr(self, "_sim_steps", 0) + 1  # this physics step, counted as a death's is
         for (i, other), force in forces.items():
             if i in self._dead:
                 continue
+            if force <= 0.0:  # a lost contact, or one inside the contact offset
+                continue
+            touch = self._touching.setdefault((i, other), {"start_step": step, "peak_n": 0.0})
+            touch["end_step"], touch["peak_n"] = step, max(touch["peak_n"], round(force, 3))
+            self._touched.add((i, other))
             clock, walk = self._rats[i][1].clock, self._driven.get(i)
             if walk is not None and walk.moving(clock):
                 walk.stop(clock - self.dt)  # back to where it stood before the touch
@@ -352,6 +378,10 @@ class RatTask:
             if force > FORCE:
                 self._dead.add(i)
                 self._dying[i] = {"path": other, "force_n": round(force, 3)}
+
+    def _end_touch(self, key):
+        i, other = key
+        self._log({"kind": "touch", "env": i, "path": other, **self._touching.pop(key)})
 
     def _log(self, record):
         path = os.environ.get("RAT_LOG")
