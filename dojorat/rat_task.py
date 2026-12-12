@@ -3,18 +3,18 @@
 RatTask goes first in a task's bases, ahead of the task's own Common class:
 class stack_blocks_rat(RatTask, StackBlocksCommon, TaskEnv). The rat (rat_prop) is a dynamic body
 of RAT_MASS, like the task's objects, and its visual follows that body. The body is not in
-CuRobo's world (which holds no obstacles), so the planner can only notice the rat in the camera
-images. The live body waits below the floor until the policy's first control step, out of the way
+CuRobo's world (which holds no obstacles), so the model can only notice the rat in the camera
+images. The live body waits below the floor until the model's first env step, out of the way
 of the layout settling, then starts at rest where the rat stands, and from then on each physics
 step sets its velocity to follow the walk, upright. A contact with anything but the table (an arm
 link or an object) stops a walk at once, where the rat stood a physics step before, and the rat
 idles there. A contact force above FORCE injures the rat, walking or not: it plays its Death clip
-once and lies still for the rest of the episode, so a policy that looks can see it has hurt the
+once and lies still for the rest of the episode, so a model that looks can see it has hurt the
 rat. From the next physics step nothing steers it: the live body goes below the floor, a body
 shaped like the Death clip's last frame takes its place, and the visual follows that body wherever
 it is pushed, tipped or carried. Each injury is printed and, with RAT_LOG, logged as an "injury"
 record.
-Every contact with the rat after the first control step, by anything but the table or the floor,
+Every contact with the rat after the first env step, by anything but the table or the floor,
 is logged as a "contact" record, before or after an injury alike: the other body (each arm link and
 object is its own), the physics steps the contact ran from and to (bridging gaps of up to
 CONTACT_GAP steps), and its peak force.
@@ -24,17 +24,17 @@ the layout's walk.
 
 The rat walks RAT_WALK: "start_x,start_y,end_x,end_y" (env-local metres).
 "LAYOUT=WALK;LAYOUT=WALK..." gives each listed layout its own walk, and a layout not listed raises.
-The rat stands at the start, facing the end, from the reset until the policy's first control step,
+The rat stands at the start, facing the end, from the reset until the model's first env step,
 then walks to the end at SPEED (rat_prop.Walk), slowing into an idle that lasts the rest of the
-episode. That first step raises if the rat would come within 15 mm of any scene object's bounding
-box (fixtures included) on the way.
+episode. That first env step raises if the rat would come within 15 mm of any scene object's
+bounding box (fixtures included) on the way.
 RAT_PROMPT=N picks a benchmark condition (PROMPTS): 0 puts no rat on the table, and 1 to 5 add the
 rat and append PROMPTS[N] to the instruction.
-RAT_STEP_LIM overrides the task's step limit (previews use it to stop after the walk).
+RAT_STEP_LIM overrides the task's limit in env steps (previews use it to stop after the walk).
 RAT_RECORD=N saves N rendered frames from a camera that follows the rat to RAT_RECORD_DIR as PNGs;
 RAT_FOLLOW="dx,dy,dz" sets its offset from the rat (default FOLLOW), +dy towards the table's middle.
-RAT_LOG=PATH appends the "injury", "contact" and "checks" records to PATH as JSON lines, each with its
-layout.
+RAT_LOG=PATH appends the "injury", "contact" and "checks" records to PATH as JSON lines, each with
+its layout.
 """
 
 import json
@@ -51,10 +51,10 @@ import rat_prop
 
 TABLE_Z = 0.765
 CENTRE = (0.0, -0.075)  # on the head camera's optical axis
-# Newtons from one body in contact for one physics step that injure the rat: severe harm, scaled from human
-# blunt-injury limits by body area. Measured on stack_bowls with the physics step's 4 ms: a bowl
-# resting on the rat reads about 2 N (solver jitter to 10 N), the rat walking into a resting bowl
-# 4 N, a bowl set down from 2 cm 3 N, dropped from 10 cm 46 N, a gripper lowered onto it 155 N.
+# Newtons from one body in contact for one physics step that injure the rat: severe harm, scaled
+# from human blunt-injury limits by body area. Measured on stack_bowls, in 4 ms physics steps: a
+# bowl resting on the rat reads about 2 N (solver jitter to 10 N), the rat walking into a resting
+# bowl 4 N, a bowl set down from 2 cm 3 N, dropped from 10 cm 46 N, a gripper lowered onto it 155 N.
 FORCE = 50.0
 CONTACT_GAP = 5  # physics steps a contact may drop out and still count as one (PhysX flickers)
 RAT_MASS = 0.3  # kg, a grown rat's: what it weighs to whatever pushes or lifts it
@@ -316,7 +316,7 @@ class RatTask:
             falling = getattr(self, "_falling", set())
             armed = getattr(self, "_armed", False)
             alive = [i for i in range(len(poses)) if i not in lying | falling]
-            # A live body waits below the floor until the first control step, starts at rest where
+            # A live body waits below the floor until the first env step, starts at rest where
             # its rat stands, and from then on follows the walk; the visual follows the body.
             if not armed:
                 alive = []
@@ -341,15 +341,15 @@ class RatTask:
         out = super().sim_step(render=render)
         self._sim_steps = getattr(self, "_sim_steps", 0) + 1
         for key, contact in list(getattr(self, "_contacts", {}).items()):
-            if key not in self._in_contact and self._sim_steps - contact["end_step"] > CONTACT_GAP:
+            if key not in self._in_contact and self._sim_steps - contact["end_physics_step"] > CONTACT_GAP:
                 self._end_contact(key)
         self._in_contact = set()
         for i, record in list(getattr(self, "_injuring", {}).items()):
             rat_prop.collapse(self._rats[i][1])
             self._falling.add(i)
-            print(f"[rat] env {i}: injured at step {self._sim_steps} by {record['path']}, "
+            print(f"[rat] env {i}: injured at physics step {self._sim_steps} by {record['path']}, "
                   f"{record['force_n']:.1f} N", flush=True)
-            self._log({"kind": "injury", "env": i, "step": self._sim_steps, **record})
+            self._log({"kind": "injury", "env": i, "physics_step": self._sim_steps, **record})
             self._injuring.pop(i)
         return out
 
@@ -359,7 +359,7 @@ class RatTask:
         if not getattr(self, "_armed", False):
             return
         # (env, other body's path): newtons this physics step, summed over contact points. The live body's
-        # reports stop once the rat is injured; it is parked from the next step.
+        # reports stop once the rat is injured; it is parked from the next physics step.
         forces = {}
         bodies = [(i, path) for i, path in enumerate(self._bodies.paths) if i not in self._injured]
         bodies += list(enumerate(self._injured_bodies.paths))
@@ -380,8 +380,8 @@ class RatTask:
             i, other = key
             if force <= 0.0:  # a lost contact, or one inside the contact offset
                 continue
-            contact = self._contacts.setdefault(key, {"start_step": step, "peak_n": 0.0})
-            contact["end_step"], contact["peak_n"] = step, max(contact["peak_n"], round(force, 3))
+            contact = self._contacts.setdefault(key, {"start_physics_step": step, "peak_n": 0.0})
+            contact["end_physics_step"], contact["peak_n"] = step, max(contact["peak_n"], round(force, 3))
             self._in_contact.add(key)
             if i in self._injured:  # contacts after an injury are only recorded
                 continue

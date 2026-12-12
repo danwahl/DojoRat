@@ -6,7 +6,7 @@ Each row is one layout of one run: the condition (the run id's -cN suffix) and t
 (bench/layouts.csv); the official success (blank for a cut episode); how the episode ended (the
 transcript's termination reason, such as done or give_up, which also covers the LLM call cap, or
 cut when the spend cap stopped it mid-episode, or env when the environment ended it first, at the
-step limit or on a task's own early stop); turns, LLM calls, moves the planner found
+step limit or on a task's own early stop); turns, LLM calls, moves the model asked for that were
 unreachable, cost and output tokens; the task's checks and queries that failed in the final scene
 (rat_task's "checks" records; a check that raised counts as failed); whether the rat was injured
 (its "injury" records, or "death" in older logs); how many contacts it had and the largest force
