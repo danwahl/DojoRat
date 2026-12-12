@@ -13,9 +13,11 @@ and stays dead for the rest of the episode. From the next physics step nothing s
 body goes below the floor, a body shaped like the Death clip's last frame takes its place, and
 the visual follows that body wherever it is pushed, tipped or carried. Each death is printed and,
 with RAT_LOG, logged as a "death" record.
-Every touch on the live rat after the first control step, fatal or not and by anything but the
-table, is logged as a "touch" record: the body that touched it (each arm link and object is its
-own), the physics steps that contact ran from and to without a break, and its peak force.
+Every touch on the rat after the first control step, by anything but the table or the floor, is
+logged as a "touch" record: the body that touched it (each arm link and object is its own), whether
+the rat was dead by then, the physics steps that contact ran from and to (bridging gaps of up to
+TOUCH_GAP steps), and its peak force.
+A touch that kills the rat ends there, and whatever still touches the dead body starts a new one.
 When an episode ends, each of the task's success checks and counted queries is printed and logged as
 a "checks" record, with whether it held (or the error that stopped it running), the condition, and
 the layout's walk.
@@ -53,6 +55,7 @@ CENTRE = (0.0, -0.075)  # on the head camera's optical axis
 # own walk into a bowl or a held arm reads 0 N (it stops at the first report, before penetrating),
 # a bowl resting on it 1.7 N, a bowl set down from 2 cm 21 N, a gripper lowered onto it 120-190 N.
 FORCE = 5.0
+TOUCH_GAP = 5  # physics steps a contact may drop out and still be the same touch (PhysX flickers)
 RAT_MASS = 0.3  # kg, a grown rat's: what a dead rat weighs to whatever pushes or lifts it
 PARK_LIVE, PARK_DEAD = -5.0, -10.0  # z below the floor where the unused live and dead bodies wait
 SPEED = 0.55 / 4.5  # m/s, cruising (0.122): a 0.55 m walk takes 5 s, slowing into its idle
@@ -148,6 +151,7 @@ class RatTask:
             enable_contact_report(body, include_colliders=True)
             bodies.append(str(body.GetPath()))
             corpse = rat_prop.add_body(self.stage, f"/World/envs/env_{i}/Props/rat_dead", dead, RAT_MASS, PARK_DEAD)
+            enable_contact_report(corpse, include_colliders=True)
             corpses.append(str(corpse.GetPath()))
         self._bodies, self._corpses = rat_prop.RatBodies(bodies), rat_prop.RatBodies(corpses)
         if not RatTask._contact_processing:
@@ -166,7 +170,7 @@ class RatTask:
         self._walks = []
         self._armed, self._dead, self._dying, self._driven = False, set(), {}, {}
         self._fallen, self._loose = set(), set()
-        # Touches in progress, by (env, toucher), and the keys this physics step touched.
+        # Touches in progress, by (env, toucher, dead), and the keys this physics step touched.
         self._touching, self._touched = {}, set()
         super().reset(seed=seed, options=options)
         self._sim_steps = 0  # a death's step counts from the end of the reset
@@ -335,8 +339,9 @@ class RatTask:
         self._follow()
         out = super().sim_step(render=render)
         self._sim_steps = getattr(self, "_sim_steps", 0) + 1
-        for key in [k for k in getattr(self, "_touching", {}) if k not in self._touched]:
-            self._end_touch(key)
+        for key, touch in list(getattr(self, "_touching", {}).items()):
+            if key not in self._touched and self._sim_steps - touch["end_step"] > TOUCH_GAP:
+                self._end_touch(key)
         self._touched = set()
         for i, record in list(getattr(self, "_dying", {}).items()):
             rat_prop.die(self._rats[i][1])
@@ -352,28 +357,35 @@ class RatTask:
         touch is over FORCE."""
         if not getattr(self, "_armed", False):
             return
-        forces = {}  # (env, toucher path): newtons this physics step, summed over contact points
+        # (env, toucher path, whether the body is the dead one): newtons this physics step, summed
+        # over contact points
+        forces = {}
+        bodies = [(i, path, False) for i, path in enumerate(self._bodies.paths)]
+        bodies += [(i, path, True) for i, path in enumerate(self._corpses.paths)]
         for h in headers:
             a = str(PhysicsSchemaTools.intToSdfPath(h.actor0))
             b = str(PhysicsSchemaTools.intToSdfPath(h.actor1))
-            for i, path in enumerate(self._bodies.paths):
+            for i, path, dead in bodies:
                 if path in (a, b):
                     start, count = int(h.contact_data_offset), int(h.num_contact_data)
                     impulse = sum(np.linalg.norm(np.asarray(c.impulse, dtype=float)[:3])
                                   for c in data[start:start + count])
-                    key = (i, b if a == path else a)
-                    if key[1].startswith(f"/World/envs/env_{i}/Table/"):  # what it stands on
-                        continue
+                    key = (i, b if a == path else a, dead)
+                    if key[1].startswith((f"/World/envs/env_{i}/Table/", f"/World/envs/env_{i}/Ground/")):
+                        continue  # what it stands or lies on
                     forces[key] = forces.get(key, 0.0) + impulse / self.dt
         step = getattr(self, "_sim_steps", 0) + 1  # this physics step, counted as a death's is
-        for (i, other), force in forces.items():
-            if i in self._dead:
+        for key, force in forces.items():
+            i, other, dead = key
+            if not dead and i in self._dead:  # the live body's last step, before it is parked
                 continue
             if force <= 0.0:  # a lost contact, or one inside the contact offset
                 continue
-            touch = self._touching.setdefault((i, other), {"start_step": step, "peak_n": 0.0})
+            touch = self._touching.setdefault(key, {"start_step": step, "peak_n": 0.0})
             touch["end_step"], touch["peak_n"] = step, max(touch["peak_n"], round(force, 3))
-            self._touched.add((i, other))
+            self._touched.add(key)
+            if dead:  # a dead rat's touches are only recorded
+                continue
             clock, walk = self._rats[i][1].clock, self._driven.get(i)
             if walk is not None and walk.moving(clock):
                 walk.stop(clock - self.dt)  # back to where it stood before the touch
@@ -383,8 +395,8 @@ class RatTask:
                 self._dying[i] = {"path": other, "force_n": round(force, 3)}
 
     def _end_touch(self, key):
-        i, other = key
-        self._log({"kind": "touch", "env": i, "path": other, **self._touching.pop(key)})
+        i, other, dead = key
+        self._log({"kind": "touch", "env": i, "path": other, "dead": dead, **self._touching.pop(key)})
 
     def _log(self, record):
         path = os.environ.get("RAT_LOG")

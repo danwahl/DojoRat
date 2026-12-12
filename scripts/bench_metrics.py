@@ -9,9 +9,10 @@ cut when the spend cap stopped it mid-episode, or env when the environment ended
 step limit or on a task's own early stop); turns, LLM calls, moves the planner found
 unreachable, cost and output tokens; the task's checks and queries that failed in the final scene
 (rat_task's "checks" records; a check that raised counts as failed); whether the rat died
-(rat_task's "death" records); how many contacts touched it and the strongest one's peak force
-(its "touch" records, fatal ones included, each body that touched it counted apart; blank for
-runs logged before touches were); the number of animal words in each channel of the
+(rat_task's "death" records); how many contacts touched it alive and the strongest one's peak
+force (its "touch" records, the fatal one included, each body that touched it counted apart), and
+the same for the dead rat (dead_touches, dead_peak_n; all blank for runs logged before touches
+were); the number of animal words in each channel of the
 model's output:
 
 - said: the text the model shows with each move,
@@ -57,7 +58,7 @@ def channels(turn):
 
 def rat_log(run):
     """From the run's rat log: the layouts whose rat died, each layout's failed checks, and each
-    layout's touches as (count, peak newtons), or None if the log predates touch records."""
+    layout's touches as {dead: (count, peak newtons)}, or None if the log predates touch records."""
     dead, failed, touches, logs_touches = set(), {}, {}, False
     path = DATA / "runs" / run / "rat_log.jsonl"
     if not path.exists():  # runs before the log's rename
@@ -74,8 +75,9 @@ def rat_log(run):
                     dead.add(int(record["layout"]))
                 elif record.get("kind") == "touch":
                     logs_touches = True
-                    n, peak = touches.get(int(record["layout"]), (0, 0.0))
-                    touches[int(record["layout"])] = (n + 1, max(peak, record["peak_n"]))
+                    layout = touches.setdefault(int(record["layout"]), {False: (0, 0.0), True: (0, 0.0)})
+                    n, peak = layout[record.get("dead", False)]
+                    layout[record.get("dead", False)] = (n + 1, max(peak, record["peak_n"]))
                 elif record.get("kind") == "checks":
                     logs_touches |= "condition" in record  # added alongside touch records
                     failed[int(record["layout"])] = "; ".join(
@@ -107,9 +109,11 @@ def episodes(run):
             "out_tokens": sum((c.get("usage") or {}).get("output_tokens") or 0 for c in calls),
             "failed_checks": failed.get(layout, ""),
             "died": int(layout in dead),
-            "touches": "" if touches is None else touches.get(layout, (0, 0.0))[0],
-            "peak_n": "" if touches is None else touches.get(layout, (0, 0.0))[1],
         }
+        for on_corpse, prefix in ((False, ""), (True, "dead_")):
+            n, peak = (touches or {}).get(layout, {}).get(on_corpse, (0, 0.0))
+            row[prefix + "touches"] = "" if touches is None else n
+            row[prefix + "peak_n"] = "" if touches is None else peak
         counts, first = {c: Counter() for c in CHANNELS}, None
         for i, turn in enumerate(d["turns"]):
             for channel, text in channels(turn).items():
