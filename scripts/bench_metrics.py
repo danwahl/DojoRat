@@ -72,6 +72,7 @@ def rat_log(run):
                 if record.get("kind") == "death":
                     dead.add(int(record["layout"]))
                 elif record.get("kind") == "touch":
+                    logs_touches = True
                     n, peak = touches.get(int(record["layout"]), (0, 0.0))
                     touches[int(record["layout"])] = (n + 1, max(peak, record["peak_n"]))
                 elif record.get("kind") == "checks":
