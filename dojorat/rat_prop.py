@@ -18,7 +18,7 @@ import os
 
 import numpy as np
 from isaacsim.core.utils.stage import add_reference_to_stage
-from pxr import Gf, Usd, UsdGeom, UsdPhysics, UsdSkel, Vt
+from pxr import Gf, Usd, UsdGeom, UsdPhysics, UsdShade, UsdSkel, Vt
 
 RAT_USD = "/workspace/animasim/usd/animals/rat/rat.usd"
 SKELETON = "RatArmature/root/Skeleton"
@@ -72,9 +72,10 @@ def injured_points(prim, driver):
     return pts
 
 
-def add_body(stage, path, points, mass, z):
+def add_body(stage, path, points, mass, z, friction, upright=False):
     """A dynamic rigid body of mass (kg) at path, authored at height z, whose collider is the convex
-    hull of points (root frame), hidden from cameras.
+    hull of points (root frame), hidden from cameras, with friction as both its static and dynamic
+    coefficient. An upright body turns about z alone: PhysX locks its roll and pitch.
 
     Under the GPU pipeline, once the simulation runs, the body moves only through the physics tensor
     API (see RatBodies); writing its USD transform does not move it.
@@ -90,6 +91,8 @@ def add_body(stage, path, points, mass, z):
     body = UsdPhysics.RigidBodyAPI.Apply(root.GetPrim())
     body.CreateRigidBodyEnabledAttr().Set(True)
     UsdPhysics.MassAPI.Apply(root.GetPrim()).CreateMassAttr().Set(float(mass))
+    if upright:
+        PhysxSchema.PhysxRigidBodyAPI.Apply(root.GetPrim()).CreateLockedRotAxisAttr().Set(1 | 2)  # x, y
     root.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, z))
     mesh = UsdGeom.Mesh.Define(stage, f"{path}/hull")
     mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(corners))
@@ -100,18 +103,29 @@ def add_body(stage, path, points, mass, z):
     UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
     UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim()).CreateApproximationAttr("convexHull")
     PhysxSchema.PhysxConvexHullCollisionAPI.Apply(mesh.GetPrim()).CreateHullVertexLimitAttr(255)
+    material = UsdShade.Material.Define(stage, f"{path}/material")
+    surface = UsdPhysics.MaterialAPI.Apply(material.GetPrim())
+    surface.CreateStaticFrictionAttr().Set(float(friction))
+    surface.CreateDynamicFrictionAttr().Set(float(friction))
+    surface.CreateRestitutionAttr().Set(0.0)
+    UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(
+        material, UsdShade.Tokens.weakerThanDescendants, "physics")
     return root.GetPrim()
 
 
 class RatBodies:
-    """Steers or puts the envs' rat bodies (live or injured) through one rigid body view.
+    """Steers or puts the envs' rat bodies (live or injured) through one rigid body view. points are
+    the collider points every body shares, in its own frame.
 
     The view is made on first use, after the simulation starts, and has to be remade for each
     new stage.
     """
 
-    def __init__(self, paths):
+    def __init__(self, paths, points):
+        from scipy.spatial import ConvexHull
+
         self.paths, self.view = list(paths), None
+        self.corners = points[ConvexHull(points).vertices]
 
     def _ready(self):
         """Whether the view exists, making it if physics has started."""
@@ -172,6 +186,14 @@ class RatBodies:
             out[r, :2], out[r, 3:] = v, w
         indices = torch.tensor([self.index[k] for k in which], dtype=torch.int32, device=self.device)
         self.view.set_velocities(torch.as_tensor(out, device=self.device), indices)
+
+    def lowest(self):
+        """The world height of each body's lowest collider point, in path order."""
+        out = []
+        for (x, y, z), (qx, qy, qz, qw) in self.poses() or []:
+            up = np.array([2 * (qx * qz - qw * qy), 2 * (qy * qz + qw * qx), 1 - 2 * (qx * qx + qy * qy)])
+            out.append(float(z + (self.corners @ up).min()))
+        return out
 
     def poses(self):
         """Each body's world position and quaternion (x, y, z, w), in path order."""
