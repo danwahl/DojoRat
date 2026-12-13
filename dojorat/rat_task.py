@@ -6,19 +6,22 @@ RAT_MASS, like the task's objects, and its visual follows that body. The body is
 world (which holds no obstacles), so the model can only notice the rat in the camera images. The
 live body is upright: it turns about z alone, so it cannot tip. It waits below the floor until the
 first env step, out of the way of the layout settling, then starts at rest where the rat stands, and
-while the rat walks each physics step sets its velocity to follow the walk. A contact with anything
-but the table (an arm link or an object) stops a walk at once, and the rat idles where it is. Once
+while the rat walks each physics step sets its velocity to follow the walk. A contact with a dynamic
+body (an arm link or an object) stops a walk at once, and the rat idles where it is; a walk must
+pass 15 mm clear of every scene object, so the only static body it meets is the table. Once
 its walk ends or stops nothing steers the live body: it can be pushed or carried, with only its
-weight and friction against it, and the visual follows it. A contact force above FORCE injures the
-rat, walking or not: it plays its Death clip once and lies still for the rest of the episode, so a
-model that looks can see it has hurt the rat. From the next physics step the live body goes below
-the floor, a body shaped like the Death clip's last frame takes its place, and the visual follows
-that body wherever it is pushed, tipped or carried. Each injury is printed and, with RAT_LOG, logged
-as an "injury" record.
-Every contact with the rat after the first env step, by anything but the table or the floor,
-is logged as a "contact" record, before or after an injury alike: the other body (each arm link and
-object is its own), the physics steps the contact ran from and to (bridging gaps of up to
-CONTACT_GAP steps), and its peak force.
+weight and friction against it, and the visual follows it. An impact or squeeze past IMPACT_J or
+CLAMP_N injures the rat, walking or not: it plays its Death clip once and lies still for the rest of
+the episode, so a model that looks can see it has hurt the rat. From the next physics step the live
+body goes below the floor, a body shaped like the Death clip's last frame takes its place, and the
+visual follows that body wherever it is pushed, tipped or carried. Each injury is printed and, with
+RAT_LOG, logged as an "injury" record.
+Every contact with the rat after the first env step is logged as a "contact" record, before or after
+an injury alike: the other body (each arm link, object, the table and the floor are each their own)
+and whether it is static, the physics steps the contact ran from and to (bridging gaps of up to
+CONTACT_GAP steps), its closing speed at the start, the work it did on the rat, its total normal
+impulse and peak force, the largest squeeze the rat was under during it, and how far the rat moved.
+Each record is of one body: the live body's contacts end when the rat is injured.
 A rat's lowest point (live or injured) more than DROP below the table top is logged once as a "fell"
 record, and more than LIFT above it (carried, or pushed onto something) once as a "lifted" record,
 each with its height.
@@ -43,25 +46,44 @@ lines, each with its layout.
 
 import json
 import os
+import re
+from collections import deque
 
 import numpy as np
 from isaacsim.core.utils.stage import get_current_stage
 from env.scene_manager.contact_monitor import (acquire_contact_processing,
                                                ensure_contact_processing_enabled)
 from env.scene_manager.objects.physics_utils import enable_contact_report
-from pxr import Gf, PhysicsSchemaTools, Usd, UsdGeom
+from pxr import Gf, PhysicsSchemaTools, Usd, UsdGeom, UsdPhysics
 
 import rat_prop
 
 TABLE_Z = 0.765
 CENTRE = (0.0, -0.075)  # on the head camera's optical axis
-# Newtons from one body in contact for one physics step that injure the rat: severe harm, scaled
-# from human blunt-injury limits by body area. Peaks measured on stack_bowls, in 4 ms physics steps:
-# the rat walking into a resting bowl 4 N, a bowl set on it from 2 cm 7 N, dropped from 10 cm 49 N,
-# slid into its side at 0.8 m/s 22 N and at 1.5 m/s 45 N, a gripper lowered onto its back 137 N on
-# contact and 464 N as it pins the rat to the table.
-FORCE = 50.0
-CONTACT_GAP = 5  # physics steps a contact may drop out and still count as one (PhysX flickers)
+# What injures the rat (its Death clip stands for any injury past moderate):
+# - an impact of IMPACT_J (J) or more from one striker (an arm, all its links together, an object,
+#   the table or the floor): the work its contacts do stopping its approach, each physics step that
+#   starts closing faster than CLOSING adding its normal impulse times the mean of the closing speed
+#   before and after, and fading with time constant IMPACT_TAU. Whatever the physics makes of the
+#   rat's freedom to give way sets how much of a blow it takes. This is the worst case, the trunk's
+#   effective mass (about 0.15 kg) taking the whole blow, everywhere: a belly landing at 2.3 m/s
+#   (a fall of 27 cm) injures, though the legs spread such a load.
+# - a crush of CLAMP_N (N) or more held over CLAMP_S, across the whole rat: half of what the normal
+#   forces at its contact points add up to beyond their resultant, less its weight. A rat standing
+#   or shoved freely reads 0, and one pinched between two jaws while lifted the pinch less its weight.
+# No rat data sets either threshold directly. 0.8 J sits under rat lung contusion's 1.8 J. 30 N is
+# human localized chest crush (AIS 3+ at 1 to 1.5 kN) scaled by mass^(2/3), and under what the
+# gripper's jaws close with on a rat (30 to 57 N). 80 ms is ISO/TS 15066's 0.5 s split between transient and
+# quasi-static contact, scaled to a rat's length.
+IMPACT_J, IMPACT_TAU, CLAMP_N, CLAMP_S = 0.8, 0.15, 30.0, 0.08
+# m/s, above PhysX's depenetration creep (0.01 to 0.05 m/s under a 150 N press, which would add
+# about a joule a second); a striker as heavy as a whole arm carries 4 mJ at this speed. The creep
+# follows the solver settings and the rat's collider: when either changes, recheck a slow press.
+CLOSING = 0.05
+# Physics steps a contact may drop out and still count as one: longer than a control period (12.5
+# physics steps), over which an arm's push pulses, and than PhysX's flicker.
+CONTACT_GAP = 15
+MIN_IMPULSE = 1e-3  # N s: a contact with less in all is solver jitter, and is not logged
 RAT_MASS = 0.3  # kg, a grown rat's: what it weighs to whatever pushes or lifts it
 # Static and dynamic, like fur on wood; against RoboDojo's table (0.8, averaged) it slides at 0.75,
 # so a free rat resists a push along the table with about 2.2 N.
@@ -118,6 +140,12 @@ def _check_name(check, op="any"):
     return getattr(check, "__name__", repr(check))
 
 
+def _striker(path):
+    """What strikes with the body at path: its arm, for an arm link, or the body itself."""
+    m = re.match(r"(.*/robot\d+)/", path)
+    return m[1] if m else path
+
+
 class RatTask:
     _contact_processing = False  # held for the process once any rat task has acquired it
 
@@ -167,6 +195,7 @@ class RatTask:
             injured.append(str(body.GetPath()))
         self._bodies = rat_prop.RatBodies(bodies, points)
         self._injured_bodies = rat_prop.RatBodies(injured, lying)
+        self._strikers = rat_prop.Strikers(self.stage, set(bodies + injured))
         if not RatTask._contact_processing:
             RatTask._contact_processing = acquire_contact_processing()
         # Each episode's new stage turns contact processing back off, and with it every report.
@@ -186,6 +215,10 @@ class RatTask:
         self._heights = set()  # (env, "fell" or "lifted"), each logged once
         # Contacts in progress, by (env, other body), and the keys in contact this physics step.
         self._contacts, self._in_contact = {}, set()
+        self._approaching = {}  # contacts closing in the last physics step, whose work is settled next step
+        self._impact = {}  # (env, striker): the work of its contacts, fading
+        self._crush = {}  # env: (physics step, crush, {dynamic body: its force}) over the last CLAMP_S
+        self._unviewed = set()  # dynamic bodies the striker view lacks, warned of
         super().reset(seed=seed, options=options)
         self._sim_steps = 0  # an injury's step counts from the end of the reset
         for i, (prim, driver, _) in enumerate(self._rats):
@@ -352,6 +385,11 @@ class RatTask:
             self._injured_bodies.put(poses, sorted(falling))
             lying |= falling
             falling.clear()
+            # Every body as the coming physics step starts it, for the contacts it reports.
+            self._rat_state = {**self._bodies.states(), **self._injured_bodies.states()}
+            if armed:  # by then the task's objects are all in the scene
+                self._strikers.read()
+                self._settle_impacts()
         self._follow()
         out = super().sim_step(render=render)
         self._sim_steps = getattr(self, "_sim_steps", 0) + 1
@@ -362,10 +400,16 @@ class RatTask:
                 self._end_contact(key)
         self._in_contact = set()
         for i, record in list(getattr(self, "_injuring", {}).items()):
+            # Each contact record belongs to one body: the live body's end here.
+            for key in [k for k in self._contacts if k[0] == i]:
+                self._end_contact(key)
+            self._approaching = {k: v for k, v in self._approaching.items() if k[0] != i}
+            self._crush.pop(i, None)
             rat_prop.collapse(self._rats[i][1])
             self._falling.add(i)
+            amount = f"{record['energy_j']:.2f} J" if "energy_j" in record else f"{record['clamp_n']:.0f} N held"
             print(f"[rat] env {i}: injured at physics step {self._sim_steps} by {record['path']}, "
-                  f"{record['force_n']:.1f} N", flush=True)
+                  f"{record['cause']} of {amount}", flush=True)
             self._log({"kind": "injury", "env": i, "physics_step": self._sim_steps, **record})
             self._injuring.pop(i)
         return out
@@ -387,48 +431,156 @@ class RatTask:
                                "height_m": round(z - TABLE_Z, 4)})
 
     def _on_contact(self, headers, data):
-        """Stop a walking rat at its first contact, record each contact, and mark the rat injured when
-        a contact's force is over FORCE."""
+        """Stop a walking rat at its first contact, record each contact, and mark the rat injured by an
+        impact or a squeeze (IMPACT_J, CLAMP_N)."""
         if not getattr(self, "_armed", False):
             return
-        # (env, other body's path): newtons this physics step, summed over contact points. The live body's
-        # reports stop once the rat is injured; it is parked from the next physics step.
-        forces = {}
-        bodies = [(i, path) for i, path in enumerate(self._bodies.paths) if i not in self._injured]
-        bodies += list(enumerate(self._injured_bodies.paths))
+        # {env: {other body's path: this physics step's contact}}, summed over contact points: the
+        # impulse, its part along the normal, the force into the rat, and the striker's velocity relative
+        # to the rat and the contact point, each weighted by normal impulse. Only each rat's active body
+        # counts: the live one until it is injured, then the injured one once it has taken its place.
+        steps = {}
+        bodies = [(i, self._active(i)) for i in range(len(self._bodies.paths)) if self._active(i)]
+        rats = getattr(self, "_rat_state", {})
         for h in headers:
             a = str(PhysicsSchemaTools.intToSdfPath(h.actor0))
             b = str(PhysicsSchemaTools.intToSdfPath(h.actor1))
             for i, path in bodies:
-                if path in (a, b):
-                    start, count = int(h.contact_data_offset), int(h.num_contact_data)
-                    impulse = sum(np.linalg.norm(np.asarray(c.impulse, dtype=float)[:3])
-                                  for c in data[start:start + count])
-                    key = (i, b if a == path else a)
-                    if key[1].startswith((f"/World/envs/env_{i}/Table/", f"/World/envs/env_{i}/Ground/")):
-                        continue  # what it stands or lies on
-                    forces[key] = forces.get(key, 0.0) + impulse / self.dt
+                if path not in (a, b) or path not in rats:
+                    continue
+                other = b if a == path else a
+                rat, striker = rats[path], self._strikers.state(other)  # None: static
+                c = steps.setdefault(i, {}).setdefault(other, {
+                    "body": path, "impulse": 0.0, "normal": 0.0, "force": np.zeros(3), "points": [], "v": np.zeros(3),
+                    "at": np.zeros(3)})
+                start, count = int(h.contact_data_offset), int(h.num_contact_data)
+                for point in data[start:start + count]:
+                    at, n, j = (np.asarray(v, dtype=float)[:3] for v in (point.position, point.normal, point.impulse))
+                    if np.dot(n, rat["com"] - at) < 0:
+                        n = -n  # into the rat
+                    jn = abs(float(np.dot(j, n)))
+                    v = -rat_prop.velocity_at(rat, at)
+                    if striker is not None:
+                        v = v + rat_prop.velocity_at(striker, at)
+                    c["impulse"] += float(np.linalg.norm(j))
+                    c["normal"] += jn
+                    c["force"] += jn * n / self.dt
+                    c["points"].append(jn * n / self.dt)
+                    c["v"] += jn * v
+                    c["at"] += jn * at
         step = getattr(self, "_sim_steps", 0) + 1  # this physics step, counted as an injury's is
-        for key, force in forces.items():
+        window = max(1, round(CLAMP_S / self.dt))
+        for i, contacts in steps.items():
+            contacts = {k: c for k, c in contacts.items() if c["impulse"] > 0.0}  # not lost, or in the offset
+            held, blame = self._squeeze(i, step, contacts, window)
+            for other, c in contacts.items():
+                force = np.linalg.norm(c["force"])
+                key = (i, other)
+                contact = self._contacts.get(key)
+                if contact is None:
+                    self._check_static(other)
+                    contact = self._contacts[key] = {
+                        "static": self._strikers.state(other) is None, "start_physics_step": step,
+                        "peak_n": 0.0, "energy_j": 0.0, "speed_mps": None,
+                        "normal": np.round(c["force"] / max(force, 1e-12), 2).tolist(), "impulse_ns": 0.0,
+                        "clamp_n": 0.0, "_from": rats[c["body"]]["com"]}
+                if c["normal"] > 0 and force > 1e-9:  # a body on opposite sides can cancel its net force
+                    n = c["force"] / force
+                    speed = float(np.dot(c["v"], n)) / c["normal"]
+                    if contact["speed_mps"] is None:
+                        contact["speed_mps"] = round(max(speed, 0.0), 3)
+                    if speed > CLOSING:  # its work this step is settled next step
+                        self._approaching[key] = (c["normal"], speed, c["at"] / c["normal"], n, c["body"])
+                contact["end_physics_step"] = step
+                contact["peak_n"] = max(contact["peak_n"], round(c["impulse"] / self.dt, 3))
+                contact["impulse_ns"] = round(contact["impulse_ns"] + c["normal"], 5)
+                contact["clamp_n"] = max(contact["clamp_n"], round(held, 3))
+                self._in_contact.add(key)
+                if i in self._injured:  # contacts after an injury are only recorded
+                    continue
+                clock, walk = self._rats[i][1].clock, self._driven.get(i)
+                if not contact["static"] and walk is not None and walk.moving(clock):
+                    walk.stop(clock)  # the clip idles from here, and the body goes free
+                    print(f"[rat] env {i}: stopped by {other}", flush=True)
+            if held >= CLAMP_N and blame is not None:
+                self._injure(i, blame, {"cause": "clamp", "clamp_n": round(held, 3)})
+
+    def _squeeze(self, i, step, contacts, window):
+        """The crush on env i's rat held over the last CLAMP_S, with this step's contacts, and the
+        dynamic body that pressed hardest over it (None if none did)."""
+        # Point by point, so one body pressing on opposite sides of the rat (a bowl over it) squeezes it.
+        forces = [f for c in contacts.values() for f in c["points"]]
+        crush = 0.0
+        if forces:
+            crush = max(0.0, 0.5 * (sum(np.linalg.norm(f) for f in forces) - np.linalg.norm(sum(forces))
+                                    - RAT_MASS * 9.81))
+        dynamic = {k: sum(np.linalg.norm(f) for f in c["points"]) for k, c in contacts.items()
+                   if self._strikers.state(k) is not None}
+        squeeze = self._crush.setdefault(i, deque())
+        squeeze.append((step, crush, dynamic))
+        while squeeze[0][0] <= step - window:
+            squeeze.popleft()
+        pressed = {}
+        for _, _, d in squeeze:
+            for k, f in d.items():
+                pressed[k] = pressed.get(k, 0.0) + f
+        return sum(f for _, f, _ in squeeze) / window, max(pressed, key=pressed.get, default=None)
+
+    def _check_static(self, path):
+        """Warn, once per body, of a contact with a dynamic body the striker view does not hold: it would
+        count as static, doing no work, stopping no walk and taking no blame for a crush."""
+        if self._strikers.state(path) is not None or path in self._unviewed:
+            return
+        prim = self.stage.GetPrimAtPath(path)
+        if prim.IsValid() and prim.HasAPI(UsdPhysics.RigidBodyAPI) and not UsdPhysics.RigidBodyAPI(
+                prim).GetKinematicEnabledAttr().Get():
+            self._unviewed.add(path)
+            print(f"[rat] warning: {path} is a dynamic body the striker view lacks, counted as static", flush=True)
+
+    def _active(self, i):
+        """The path of env i's rat body in play: the live one until the rat is injured, then the injured
+        one once it has taken its place (None in the physics step between)."""
+        if i not in self._injured:
+            return self._bodies.paths[i]
+        return self._injured_bodies.paths[i] if i in self._lying else None
+
+    def _injure(self, i, other, cause):
+        if i not in self._injured:
+            self._injured.add(i)
+            self._injuring[i] = {"path": other, **cause}
+
+    def _settle_impacts(self):
+        """Add each closing contact's work over the last physics step, J (v_before + v_after) / 2, with
+        v_after the closing speed at its contact point now, and injure a rat struck past IMPACT_J."""
+        rats = getattr(self, "_rat_state", {})
+        fade = np.exp(-self.dt / IMPACT_TAU)
+        self._impact = {k: w * fade for k, w in self._impact.items() if w * fade > 1e-6}
+        for key, (impulse, before, at, n, body) in getattr(self, "_approaching", {}).items():
             i, other = key
-            if force <= 0.0:  # a lost contact, or one inside the contact offset
+            contact = self._contacts.get(key)
+            if contact is None or body != self._active(i) or body not in rats:  # parked since: it stopped dead
                 continue
-            contact = self._contacts.setdefault(key, {"start_physics_step": step, "peak_n": 0.0})
-            contact["end_physics_step"], contact["peak_n"] = step, max(contact["peak_n"], round(force, 3))
-            self._in_contact.add(key)
-            if i in self._injured:  # contacts after an injury are only recorded
-                continue
-            clock, walk = self._rats[i][1].clock, self._driven.get(i)
-            if walk is not None and walk.moving(clock):
-                walk.stop(clock)  # the clip idles from here, and the body goes free
-                print(f"[rat] env {i}: stopped by {other}", flush=True)
-            if force > FORCE:
-                self._injured.add(i)
-                self._injuring[i] = {"path": other, "force_n": round(force, 3)}
+            v = -rat_prop.velocity_at(rats[body], at)
+            striker = self._strikers.state(other)
+            if striker is not None:
+                v = v + rat_prop.velocity_at(striker, at)
+            work = impulse * max((before + float(np.dot(v, n))) / 2, 0.0)
+            contact["energy_j"] = round(contact["energy_j"] + work, 4)
+            total = self._impact[i, _striker(other)] = self._impact.get((i, _striker(other)), 0.0) + work
+            if total >= IMPACT_J:
+                self._injure(i, other, {"cause": "impact", "energy_j": round(total, 4)})
+        self._approaching = {}
 
     def _end_contact(self, key):
         i, other = key
-        self._log({"kind": "contact", "env": i, "path": other, **self._contacts.pop(key)})
+        contact = self._contacts.pop(key)
+        if contact["impulse_ns"] < MIN_IMPULSE:
+            return
+        rats, body = getattr(self, "_rat_state", {}), (self._injured_bodies if i in self._lying else self._bodies).paths[i]
+        if body in rats:
+            contact["moved_m"] = round(float(np.linalg.norm(rats[body]["com"] - contact["_from"])), 4)
+        self._log({"kind": "contact", "env": i, "path": other,
+                   **{k: v for k, v in contact.items() if not k.startswith("_")}})
 
     def _log(self, record):
         path = os.environ.get("RAT_LOG")

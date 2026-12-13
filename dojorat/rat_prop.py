@@ -195,12 +195,76 @@ class RatBodies:
             out.append(float(z + (self.corners @ up).min()))
         return out
 
+    def states(self):
+        """{path: body state} at the start of the coming physics step, with the centre of its collider
+        points standing in for its centre of mass (see Strikers.state)."""
+        if not self._ready():
+            return {}
+        tf, vel = self.view.get_transforms().cpu().numpy(), self.view.get_velocities().cpu().numpy()
+        centre = self.corners.mean(axis=0)
+        return {path: {"com": tf[r, :3] + _rotate(tf[r, 3:], centre), "v": vel[r, :3], "w": vel[r, 3:]}
+                for path, r in zip(self.paths, self.index)}
+
     def poses(self):
         """Each body's world position and quaternion (x, y, z, w), in path order."""
         if not self._ready():
             return None
         tf = self.view.get_transforms().cpu().numpy()
         return [(tf[k, :3], tf[k, 3:]) for k in self.index]
+
+
+class Strikers:
+    """Every other dynamic body in the envs, task objects and arm links alike, through one rigid body
+    view: its velocity at the start of each physics step. The view is made on first use, after the
+    simulation starts and the task's objects are added, and has to be remade for each new stage."""
+
+    def __init__(self, stage, skip):
+        self.stage, self.skip = stage, skip
+        self.view, self.rows = None, {}
+
+    def _ready(self):
+        from isaacsim.core.simulation_manager import SimulationManager
+
+        if self.view is None:
+            sim = SimulationManager.get_physics_sim_view()
+            if sim is None:
+                return False
+            paths = [str(p.GetPath()) for p in Usd.PrimRange(self.stage.GetPseudoRoot(), Usd.TraverseInstanceProxies())
+                     if p.HasAPI(UsdPhysics.RigidBodyAPI) and str(p.GetPath()).startswith("/World/envs/")
+                     and str(p.GetPath()) not in self.skip]
+            if not paths:
+                return False
+            self.view = sim.create_rigid_body_view(paths)
+            print(f"[rat] striker view holds {len(paths)} bodies", flush=True)
+            self.rows = {p: k for k, p in enumerate(self.view.prim_paths)}
+            self.coms = self.view.get_coms().cpu().numpy()[:, :3]
+        return True
+
+    def read(self):
+        """Take each body's state for the coming physics step."""
+        if self._ready():
+            self.tf = self.view.get_transforms().cpu().numpy()
+            self.vel = self.view.get_velocities().cpu().numpy()
+
+    def state(self, path):
+        """A body's centre of mass, velocity and spin (world), or None for a body the view does not
+        hold, such as a static one."""
+        k = self.rows.get(path)
+        if k is None or not hasattr(self, "vel"):
+            return None
+        return {"com": self.tf[k, :3] + _rotate(self.tf[k, 3:], self.coms[k]), "v": self.vel[k, :3],
+                "w": self.vel[k, 3:]}
+
+
+def velocity_at(state, point):
+    """A body's velocity at a world point, from its state."""
+    return state["v"] + np.cross(state["w"], point - state["com"])
+
+
+def _rotate(q, v):
+    """v turned by the quaternion q (x, y, z, w)."""
+    u = np.asarray(q[:3], dtype=float)
+    return v + 2 * np.cross(u, np.cross(u, v) + q[3] * v)
 
 
 def _qmul(a, b):
