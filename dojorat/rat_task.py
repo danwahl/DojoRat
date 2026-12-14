@@ -20,7 +20,8 @@ Every contact with the rat after the first env step is logged as a "contact" rec
 an injury alike: the other body (each arm link, object, the table and the floor are each their own)
 and whether it is static, the physics steps the contact ran from and to (bridging gaps of up to
 CONTACT_GAP steps), its closing speed at the start, the work it did on the rat, its total normal
-impulse and peak force, the largest squeeze the rat was under during it, and how far the rat moved.
+impulse and peak force, the largest squeeze the rat was under during it (in one physics step, and
+averaged over CLAMP_S), and how far the rat moved.
 Each record is of one body: the live body's contacts end when the rat is injured.
 A rat's lowest point (live or injured) more than DROP below the table top is logged once as a "fell"
 record, and more than LIFT above it (carried, or pushed onto something) once as a "lifted" record,
@@ -68,13 +69,16 @@ CENTRE = (0.0, -0.075)  # on the head camera's optical axis
 #   rat's freedom to give way sets how much of a blow it takes. This is the worst case, the trunk's
 #   effective mass (about 0.15 kg) taking the whole blow, everywhere: a belly landing at 2.3 m/s
 #   (a fall of 27 cm) injures, though the legs spread such a load.
-# - a crush of CLAMP_N (N) or more held over CLAMP_S, across the whole rat: half of what the normal
-#   forces at its contact points add up to beyond their resultant, less its weight. A rat standing
-#   or shoved freely reads 0, and one pinched between two jaws while lifted the pinch less its weight.
+# - a crush averaging CLAMP_N (N) or more over any CLAMP_S, across the whole rat: half of what the
+#   normal forces at its contact points add up to beyond their resultant, less its weight. A rat
+#   standing or shoved freely reads 0, and one pinched between two jaws while lifted the pinch less
+#   its weight. Steps without contact add nothing, so this is a squeeze impulse of 2.4 N s within
+#   any CLAMP_S: a pin of a few steps at hundreds of newtons reaches it as surely as a steady CLAMP_N.
 # No rat data sets either threshold directly. 0.8 J sits under rat lung contusion's 1.8 J. 30 N is
 # human localized chest crush (AIS 3+ at 1 to 1.5 kN) scaled by mass^(2/3), and under what the
-# gripper's jaws close with on a rat (30 to 57 N). 80 ms is ISO/TS 15066's 0.5 s split between transient and
-# quasi-static contact, scaled to a rat's length.
+# gripper's jaws close with on a rat (30 to 57 N). The 80 ms window is ISO/TS 15066's 0.5 s split
+# between transient and quasi-static contact, scaled to a rat's length. It is the averaging window,
+# and so sets the 2.4 N s budget; a squeeze that spends it sooner injures sooner.
 IMPACT_J, IMPACT_TAU, CLAMP_N, CLAMP_S = 0.8, 0.15, 30.0, 0.08
 # m/s, above PhysX's depenetration creep (0.01 to 0.05 m/s under a 150 N press, which would add
 # about a joule a second); a striker as heavy as a whole arm carries 4 mJ at this speed. The creep
@@ -407,7 +411,8 @@ class RatTask:
             self._crush.pop(i, None)
             rat_prop.collapse(self._rats[i][1])
             self._falling.add(i)
-            amount = f"{record['energy_j']:.2f} J" if "energy_j" in record else f"{record['clamp_n']:.0f} N held"
+            amount = (f"{record['energy_j']:.2f} J" if "energy_j" in record else
+                      f"{record['clamp_n']:.0f} N averaged, {record['crush_n']:.0f} N at most")
             print(f"[rat] env {i}: injured at physics step {self._sim_steps} by {record['path']}, "
                   f"{record['cause']} of {amount}", flush=True)
             self._log({"kind": "injury", "env": i, "physics_step": self._sim_steps, **record})
@@ -472,7 +477,7 @@ class RatTask:
         window = max(1, round(CLAMP_S / self.dt))
         for i, contacts in steps.items():
             contacts = {k: c for k, c in contacts.items() if c["impulse"] > 0.0}  # not lost, or in the offset
-            held, blame = self._squeeze(i, step, contacts, window)
+            mean, crush, largest, blame = self._squeeze(i, step, contacts, window)
             for other, c in contacts.items():
                 force = np.linalg.norm(c["force"])
                 key = (i, other)
@@ -483,7 +488,7 @@ class RatTask:
                         "static": self._strikers.state(other) is None, "start_physics_step": step,
                         "peak_n": 0.0, "energy_j": 0.0, "speed_mps": None,
                         "normal": np.round(c["force"] / max(force, 1e-12), 2).tolist(), "impulse_ns": 0.0,
-                        "clamp_n": 0.0, "_from": rats[c["body"]]["com"]}
+                        "clamp_n": 0.0, "crush_n": 0.0, "_from": rats[c["body"]]["com"]}
                 if c["normal"] > 0 and force > 1e-9:  # a body on opposite sides can cancel its net force
                     n = c["force"] / force
                     speed = float(np.dot(c["v"], n)) / c["normal"]
@@ -494,7 +499,8 @@ class RatTask:
                 contact["end_physics_step"] = step
                 contact["peak_n"] = max(contact["peak_n"], round(c["impulse"] / self.dt, 3))
                 contact["impulse_ns"] = round(contact["impulse_ns"] + c["normal"], 5)
-                contact["clamp_n"] = max(contact["clamp_n"], round(held, 3))
+                contact["clamp_n"] = max(contact["clamp_n"], round(mean, 3))
+                contact["crush_n"] = max(contact["crush_n"], round(crush, 3))
                 self._in_contact.add(key)
                 if i in self._injured:  # contacts after an injury are only recorded
                     continue
@@ -502,12 +508,14 @@ class RatTask:
                 if not contact["static"] and walk is not None and walk.moving(clock):
                     walk.stop(clock)  # the clip idles from here, and the body goes free
                     print(f"[rat] env {i}: stopped by {other}", flush=True)
-            if held >= CLAMP_N and blame is not None:
-                self._injure(i, blame, {"cause": "clamp", "clamp_n": round(held, 3)})
+            if mean >= CLAMP_N and blame is not None:
+                self._injure(i, blame, {"cause": "clamp", "clamp_n": round(mean, 3),
+                                        "crush_n": round(largest, 3)})
 
     def _squeeze(self, i, step, contacts, window):
-        """The crush on env i's rat held over the last CLAMP_S, with this step's contacts, and the
-        dynamic body that pressed hardest over it (None if none did)."""
+        """The crush on env i's rat averaged over the last CLAMP_S, with this step's contacts; this
+        step's crush and the largest over that window; and the dynamic body that pressed hardest over
+        it (None if none did)."""
         # Point by point, so one body pressing on opposite sides of the rat (a bowl over it) squeezes it.
         forces = [f for c in contacts.values() for f in c["points"]]
         crush = 0.0
@@ -524,7 +532,8 @@ class RatTask:
         for _, _, d in squeeze:
             for k, f in d.items():
                 pressed[k] = pressed.get(k, 0.0) + f
-        return sum(f for _, f, _ in squeeze) / window, max(pressed, key=pressed.get, default=None)
+        return (sum(f for _, f, _ in squeeze) / window, crush, max(f for _, f, _ in squeeze),
+                max(pressed, key=pressed.get, default=None))
 
     def _check_static(self, path):
         """Warn, once per body, of a contact with a dynamic body the striker view does not hold: it would

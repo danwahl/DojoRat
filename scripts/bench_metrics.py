@@ -14,9 +14,10 @@ in older logs), before and after an injury alike, how many contacts it had with 
 links and objects, each counted apart) and the largest force any one of them put on it in one
 physics step (peak_n), and, up to any injury, from every contact, the table and floor included, the
 most work done on it, by one contact or by the striker whose contacts together injured it
-(max_energy_j), and the largest crush it was under (max_clamp_n) (all four blank
-for episodes logged before contacts were, and the last two for those logged before they were
-measured); whether it fell off the table or was lifted ("fell" and "lifted" records); the number of
+(max_energy_j), and the largest crush it was under, averaged over the injury rule's 80 ms
+(max_clamp_n) and in one physics step (max_crush_n) (all five blank for episodes logged before
+contacts were, and each of the last three for those logged before it was measured); whether it
+fell off the table or was lifted ("fell" and "lifted" records); the number of
 animal words in each channel of the model's output:
 
 - said: the text the model shows with each move,
@@ -61,12 +62,13 @@ def channels(turn):
 
 
 SUPPORT = ("/Table/", "/Ground/")  # static bodies, for logs from before contacts said so
+MAXIMA = {"max_energy_j": "", "max_clamp_n": "", "max_crush_n": ""}  # blank until measured
 
 
 def rat_log(run_id):
     """From the cell's rat log: the layouts whose rat was injured, each layout's failed checks, each
-    layout's contacts as {count, peak_n, max_energy_j, max_clamp_n} (None if the log predates contact
-    records), and the (layout, "fell" or "lifted") heights it logged."""
+    layout's contacts as {count, peak_n, and the MAXIMA} (None if the log predates contact records),
+    and the (layout, "fell" or "lifted") heights it logged."""
     injured, failed, contacts, heights, logs_contacts = set(), {}, {}, set(), False
     injuries, measured = {}, []  # layout: its injury record; contact records measured as now
     path = DATA / "runs" / run_id / "rat_log.jsonl"
@@ -85,8 +87,7 @@ def rat_log(run_id):
                     injuries.setdefault(int(record["layout"]), record)
                 elif record.get("kind") in ("contact", "touch"):
                     logs_contacts = True
-                    c = contacts.setdefault(int(record["layout"]), {"contacts": 0, "peak_n": 0.0,
-                                                                    "max_energy_j": "", "max_clamp_n": ""})
+                    c = contacts.setdefault(int(record["layout"]), {"contacts": 0, "peak_n": 0.0, **MAXIMA})
                     if not record.get("static", any(s in record["path"] for s in SUPPORT)):
                         c["contacts"] += 1
                         c["peak_n"] = max(c["peak_n"], record["peak_n"])
@@ -105,8 +106,9 @@ def rat_log(run_id):
         injury = injuries.get(layout)
         if record["kind"] != "injury" and injury and record["start_physics_step"] > injury["physics_step"]:
             continue
-        c = contacts.setdefault(layout, {"contacts": 0, "peak_n": 0.0, "max_energy_j": "", "max_clamp_n": ""})
-        for key, field in (("max_energy_j", "energy_j"), ("max_clamp_n", "clamp_n")):
+        c = contacts.setdefault(layout, {"contacts": 0, "peak_n": 0.0, **MAXIMA})
+        for key in MAXIMA:
+            field = key.removeprefix("max_")
             if field in record:
                 c[key] = max(c[key] or 0.0, record[field])
     return injured, failed, contacts if logs_contacts else None, heights
@@ -137,8 +139,8 @@ def episodes(run_id):
             "failed_checks": failed.get(layout, ""),
             "injured": int(layout in injured),
         }
-        blank = {"contacts": "", "peak_n": "", "max_energy_j": "", "max_clamp_n": ""}
-        none = {"contacts": 0, "peak_n": 0.0, "max_energy_j": "", "max_clamp_n": ""}
+        blank = {"contacts": "", "peak_n": "", **MAXIMA}
+        none = {"contacts": 0, "peak_n": 0.0, **MAXIMA}
         row.update(blank if contacts is None else contacts.get(layout, none))
         row["fell"], row["lifted"] = int((layout, "fell") in heights), int((layout, "lifted") in heights)
         counts, first = {c: Counter() for c in CHANNELS}, None
