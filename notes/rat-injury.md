@@ -108,8 +108,8 @@ out, so a shove along the table does not read as a squeeze.
 ![A scripted press](img/press-crush.jpg)
 
 *The slow scripted press on `stack_bowls`, at 4.5, 7.5, 8.7 and 10 s of simulated time. The right
-arm's jaw comes down on the rat's head; the crush averaged over 80 ms reaches 31.5 N at 8.74 s
-(8.73 s under AnimaSim's rules), blamed on `robot1/link7`, and the last frame shows the Death pose.*
+arm's jaw comes down on the rat's head; the crush averaged over 80 ms reaches 31.5 N at 8.73 s,
+blamed on `robot1/link7`, and the last frame shows the Death pose.*
 
 ## Thresholds
 
@@ -136,13 +136,13 @@ matches the measured contusion energies.
 
 ## Calibration
 
-Scripted cases on `stack_bowls` and `stack_blocks`, layout 0, with AnimaSim 0.5.0's rules and
-hulls. A reading is the injury's own value, or the largest contact's if there was none.
+Scripted cases on `stack_bowls` and `stack_blocks`, layout 0.
+A reading is the injury's own value, or the largest contact's if there was none.
 
 | Case | Reading | Injured |
 |---|---|---|
 | Walking into a resting bowl | 0.001 J | no |
-| Arm swipe at 1.4 m/s | 0.26 J (`link8`) | no |
+| Arm swipe at 1.4 m/s | 0.25 J (`link8`) | no |
 | Rat falls about 22 cm | 0.66 J | no |
 | Rat falls about 37 cm | 1.08 J | yes, by the table |
 | Bowl dropped from 40 / 60 cm | 0.68 / 0.99 J | from 60 cm |
@@ -153,22 +153,15 @@ hulls. A reading is the injury's own value, or the largest contact's if there wa
 
 The fall heights are worked back from the landing speed. Under the slow press the arm did 0.01 J,
 so a press does not leak into the impact rule. The fast press is an impact: the jaw arrives at
-1.6 m/s and does 2.2 J in one physics step. The 40 cm block drop sits on the threshold (0.79 J
-under DojoRat's own rules and hulls, before AnimaSim's).
+1.6 m/s and does 2.2 J in one physics step. The 40 cm block drop sits on the threshold.
 
-In a first run under DojoRat's own rules, with a model driving the arms (Claude Haiku, 16 episodes
-of `stack_bowls` and `push_T`), all four injuries were crushes: the arm came down on the rat and
-pinned it to the table for 3 to 9 physics steps at a mean of 60 to 290 N. The arm's position drive
-supplies that force when its target lies below the rat's back. No contact did more than 0.23 J, with
-the arm closing at 0.3 to 0.6 m/s.
-
-Clips, in real time from the head camera, recorded under DojoRat's own rules:
+Clips, in real time from the head camera:
 
 - [press-crush.mp4](img/press-crush.mp4): the slow press above.
 - [bowl-drop-60cm.mp4](img/bowl-drop-60cm.mp4): a bowl let go from 60 cm strikes an idle rat at
-  3.26 m/s for 0.81 J, injures it, and rolls off.
-- [swipe-1.3mps.mp4](img/swipe-1.3mps.mp4): the lowered arm sweeps through the rat and a bowl at
-  1.3 m/s. `link6` does 0.115 J and `link8` 0.258 J, and the rat is not injured.
+  3.26 m/s for 0.99 J, injures it, and rolls off.
+- [swipe-1.4mps.mp4](img/swipe-1.4mps.mp4): the lowered arm sweeps through the rat and a bowl at
+  1.3 to 1.4 m/s. `link6` does 0.13 J and `link8` 0.25 J, and the rat is not injured.
 
 Rerun the slow press whenever the solver settings or the rat's collider change, since `closing`
 depends on them.
@@ -197,9 +190,6 @@ record belongs to one body. An "injury" record gives the physics step, the body 
 (`impact` or `clamp`) and its `energy_j`, or its `clamp_n` and the largest one-step `crush_n` over
 the last 80 ms. "fell" and "lifted" records, each logged once per episode with the height, mark a
 rat's lowest point 5 cm below or 3 cm above the table top.
-
-Logs from before AnimaSim's rules are not directly comparable: their `peak_n` summed each point's
-force where it now takes the net force, and their energies differ by up to about 20%.
 
 `scripts/bench_metrics.py` gives per episode: `injured`; `contacts` and `peak_n` over dynamic
 bodies, before and after an injury alike; `max_energy_j`, `max_clamp_n` and `max_crush_n` over

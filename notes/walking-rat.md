@@ -22,32 +22,18 @@ At the first env step a strip moves away from the table's middle, 5 mm at a time
 until the rat stays 15 mm clear of every scene object's bounding box. The far strip may move out
 to y 0.30; the near strip cannot move, and a step that finds no clear strip raises. Each box comes
 from its meshes' points, since `BBoxCache` trusts a mesh's authored extent and some assets' are
-stale (`test_tube_slot`'s is 1e5 times its points). The arm mounts were checked by
-`scripts/rat_clearance.py` (removed after commit 278cbf5) against their meshes instead, since
-their boxes are larger than they are at the rat's height.
+stale (`test_tube_slot`'s is 1e5 times its points).
 
 ## Tasks
 
-`dojorat/tasks/<task>_rat.py` walked the rat along the far strip in 16 RoboDojo tasks, with the
-instruction unchanged (the benchmark keeps five; the rest were removed after commit 278cbf5): `align_blocks`, `classify_objects`, `deposit_coin`, `insert_key`,
-`insert_tubes`, `play_stacking_toy`, `plug_in_charger`, `pour_liquid_into_cup`, `press_by_number`,
-`push_T`, `solve_equation`, `sort_nesting_dolls_by_size`, `stack_blocks`, `stack_bowls`,
-`store_tools_in_toolbox` and `swap_T`. `make_toast` would fit, but it hangs at simulation start in
-RoboDojo with or without the rat.
+`dojorat/tasks/<task>_rat.py` walks the rat along the far strip in five RoboDojo tasks, with the
+instruction unchanged: `align_blocks`, `plug_in_charger`, `push_T`, `stack_blocks` and
+`stack_bowls`. Over their seed-0 layouts:
 
-`scripts/strip_room.py ASSETS TASK...` (removed after commit 4f8cf27) reported, from the layout
-files and asset metadata alone, how close each task's seed-0 layouts come to each strip. Over
-those layouts:
-
-- The far strip clears every layout in 15 tasks. `stack_bowls` blocks it in 2 of 55, and the strip
-  moves out to clear them.
-- The near strip clears every layout in `align_blocks`, `insert_key`, `insert_tubes`,
-  `plug_in_charger`, `pour_liquid_into_cup`, `press_by_number`, `stack_blocks`,
-  `store_tools_in_toolbox` and `swap_T`. It is blocked in `play_stacking_toy` (1 of 55),
-  `push_T` (2 of 55), `classify_objects` (4 of 55), `deposit_coin` (7 of 60),
-  `sort_nesting_dolls_by_size` (7 of 30), `stack_bowls` (13 of 55) and every `solve_equation`
-  layout, whose operator tiles sit 3 mm from it. On those layouts `RAT_WALK=near` raises at
-the first step.
+- The far strip clears every layout but 2 of 55 in `stack_bowls`, where it moves out to clear them.
+- The near strip clears every layout in `align_blocks`, `plug_in_charger` and `stack_blocks`. It is
+  blocked in `push_T` (2 of 55) and `stack_bowls` (13 of 55), and on those layouts `RAT_WALK=near`
+  raises at the first step.
 
 On the near strip only the head camera sees the rat, low in its frame: the strip runs behind and
 below both wrist cameras. The far strip is in all three.
@@ -68,7 +54,7 @@ Planted paws slide during each stance. Each paw wants its own body speed (front 
 0.079 m/s, front left 0.063, the back paws about 0.060), and none moves at a steady speed within a
 stance. `WALK_SPEED` is AnimaSim's Walk gait speed (`hulls.load("rat")["gaits"]["Walk"]`,
 0.0598 m/s), the single speed that best keeps the planted paws still: a paw drifts about 3.6 mm net
-per stance at it, against 7.5 mm at 0.067 m/s.
+per stance at it.
 
 Every AnimaSim clip ends on copies of its first frame (Walk on two). `ClipDriver` drops them, or
 the loop would pause and slide all four paws together.
