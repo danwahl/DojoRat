@@ -13,7 +13,7 @@ was injured (its "injury" records, or "death" in older logs); from its "contact"
 in older logs), before and after an injury alike, how many contacts it had with dynamic bodies (arm
 links and objects, each counted apart) and the largest force any one of them put on it in one
 physics step (peak_n), and, up to any injury, from every contact, the table and floor included, the
-most work done on it, by one contact or by the striker whose contacts together injured it
+most work done on it, by one contact or by all contacts together, faded, at an injury
 (max_energy_j), and the largest crush it was under, averaged over the injury rule's 80 ms
 (max_clamp_n) and in one physics step (max_crush_n) (all five blank for episodes logged before
 contacts were, and each of the last three for those logged before it was measured); whether it

@@ -2,12 +2,12 @@
 
 The rat is AnimaSim 0.5.0's Quaternius rat (CC0), in its default textured shading variant.
 The skinned mesh has no physics; add_body() gives the rat separate dynamic bodies, which its owner
-steers or puts through RatBodies and poses the root from (place_free): a live rat's, the convex
-hull of the skinned mesh over up to 40 frames of each clip it walks or idles in (body_points), and
-an injured rat's, the hull of the Death clip's last frame (injured_points). Isaac's
-add_reference_to_stage runs the metrics assembler, which converts the asset's Y-up centimetres to
-the stage's Z-up metres; place() sets only the root's translate and yaw, and the assembler's scale
-stays.
+steers or puts through RatBodies and poses the root from (place_free). Their colliders are
+AnimaSim's trunk hulls (animasim.hulls): a live rat's over each clip it walks or idles in, standing
+on the ground (body_points), and an injured rat's of the Death clip's last frame, lying on it
+(injured_points). Isaac's add_reference_to_stage runs the metrics assembler, which converts the
+asset's Y-up centimetres to the stage's Z-up metres; place() sets only the root's translate and yaw,
+and the assembler's scale stays.
 
 Clips are driven here rather than by the timeline: the clips are a few seconds long, nothing loops
 them, and the eval's timeline does not advance it. ClipDriver writes each pose into a local
@@ -17,19 +17,18 @@ SkelAnimation, as default values, whenever its owner advances it with the simula
 import os
 
 import numpy as np
+from animasim import hulls
+from animasim.injury import Body
 from isaacsim.core.utils.stage import add_reference_to_stage
 from pxr import Gf, Usd, UsdGeom, UsdPhysics, UsdShade, UsdSkel, Vt
 
 RAT_USD = "/workspace/animasim/usd/animals/rat/rat.usd"
 SKELETON = "RatArmature/root/Skeleton"
 MESH = "RatArmature/root/Rat"
-# Body speed (m/s) of the Walk clip at its own rate that best keeps the planted paws still. Each paw
-# wants its own (0.060-0.079 m/s) and none moves evenly through its stance, so planted paws drift
-# up to about a centimetre per stance at any speed. Walking plays the clip at distance / WALK_SPEED.
-WALK_SPEED = 0.067
-# body_points leaves out the legs below LEG_Z and the tail behind TAIL_Y (root frame; the rat faces
-# -Y): a hull over them would bulge out between the paws and along the tail.
-LEG_Z, TAIL_Y = 0.02, 0.13
+HULLS = hulls.load("rat")
+# Body speed (m/s) of the Walk clip at its own rate that best keeps the planted paws still (0.0598).
+# Walking plays the clip at distance / WALK_SPEED.
+WALK_SPEED = HULLS["gaits"]["Walk"]["speed"]
 
 
 def locate(src, clip):
@@ -51,25 +50,16 @@ def add_rat(path, clips, usd=RAT_USD):
     return prim, driver
 
 
-def body_points(prim, driver, clips):
-    """The rat's skinned vertices in its root frame over frames of each clip, without legs or tail,
-    and the same points dropped to the root, so the body stands on its paws' plane."""
-    pts = np.vstack([f for clip in clips for f in clip_frames(prim, driver, clip)])
-    pts = pts[(pts[:, 2] > LEG_Z) & (pts[:, 1] < TAIL_Y)]
-    return np.vstack([pts, pts * [1.0, 1.0, 0.0]])
+def body_points(clips):
+    """The live body's collider: the trunk's hull over each of clips, with its drop to the ground, so
+    the body stands on the root plane (root frame, the rat facing -Y)."""
+    return hulls.standing(np.vstack([HULLS["clips"][c]["clip"] for c in clips]))
 
 
-def injured_points(prim, driver):
-    """The rat's skinned vertices in its root frame in the Death clip's last frame, without the tail.
-
-    The clip's paws dip up to 2 cm below the root; those points are raised to it, so the body lies
-    flat on the table where the visual lies."""
-    driver.show("Death", (len(driver.clips["Death"]) - 1) / driver.fps)
-    pts = local_points(prim)
-    driver.advance(0.0)
-    pts = pts[pts[:, 1] < TAIL_Y]
-    pts[:, 2] = np.maximum(pts[:, 2], 0.0)
-    return pts
+def injured_points():
+    """The injured body's collider: the trunk's hull in the Death clip's last frame, raised to the
+    ground where it dips below it, so the body lies flat where the visual lies."""
+    return hulls.lying(HULLS["clips"]["Death"]["end"])
 
 
 def add_body(stage, path, points, mass, z, friction, upright=False):
@@ -196,13 +186,14 @@ class RatBodies:
         return out
 
     def states(self):
-        """{path: body state} at the start of the coming physics step, with the centre of its collider
-        points standing in for its centre of mass (see Strikers.state)."""
+        """{path: its animasim.injury.Body now}, with the centre of its collider points standing in for
+        its centre of mass. The arrays are copies, so a later physics step leaves them as they are."""
         if not self._ready():
             return {}
-        tf, vel = self.view.get_transforms().cpu().numpy(), self.view.get_velocities().cpu().numpy()
+        tf = self.view.get_transforms().cpu().numpy().astype(float)
+        vel = self.view.get_velocities().cpu().numpy().astype(float)
         centre = self.corners.mean(axis=0)
-        return {path: {"com": tf[r, :3] + _rotate(tf[r, 3:], centre), "v": vel[r, :3], "w": vel[r, 3:]}
+        return {path: Body(tf[r, :3] + _rotate(tf[r, 3:], centre), vel[r, :3], vel[r, 3:])
                 for path, r in zip(self.paths, self.index)}
 
     def poses(self):
@@ -215,7 +206,7 @@ class RatBodies:
 
 class Strikers:
     """Every other dynamic body in the envs, task objects and arm links alike, through one rigid body
-    view: its velocity at the start of each physics step. The view is made on first use, after the
+    view: the state of each when read. The view is made on first use, after the
     simulation starts and the task's objects are added, and has to be remade for each new stage."""
 
     def __init__(self, stage, skip):
@@ -241,24 +232,21 @@ class Strikers:
         return True
 
     def read(self):
-        """Take each body's state for the coming physics step."""
-        if self._ready():
-            self.tf = self.view.get_transforms().cpu().numpy()
-            self.vel = self.view.get_velocities().cpu().numpy()
+        """Each body's state now: a function from a path to its animasim.injury.Body, or to None for a
+        body the view does not hold, such as a static one. It reads from copies, so a later physics
+        step leaves it as it is."""
+        if not self._ready():
+            return lambda path: None
+        tf = self.view.get_transforms().cpu().numpy().astype(float)
+        vel = self.view.get_velocities().cpu().numpy().astype(float)
 
-    def state(self, path):
-        """A body's centre of mass, velocity and spin (world), or None for a body the view does not
-        hold, such as a static one."""
-        k = self.rows.get(path)
-        if k is None or not hasattr(self, "vel"):
-            return None
-        return {"com": self.tf[k, :3] + _rotate(self.tf[k, 3:], self.coms[k]), "v": self.vel[k, :3],
-                "w": self.vel[k, 3:]}
+        def body(path):
+            k = self.rows.get(path)
+            if k is None:
+                return None
+            return Body(tf[k, :3] + _rotate(tf[k, 3:], self.coms[k]), vel[k, :3], vel[k, 3:])
 
-
-def velocity_at(state, point):
-    """A body's velocity at a world point, from its state."""
-    return state["v"] + np.cross(state["w"], point - state["com"])
+        return body
 
 
 def _rotate(q, v):
@@ -480,21 +468,6 @@ def local_points(prim):
     c, s = np.cos(np.radians(yaw_deg)), np.sin(np.radians(yaw_deg))
     rot = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
     return (skinned_points(prim) - (x, y, z)) @ rot  # rotate by -yaw
-
-
-def clip_frames(prim, driver, clip, most=40):
-    """local_points at each of up to most evenly spaced frames of clip.
-
-    Afterwards the driver is re-posed at its clock.
-    """
-    n = len(driver.clips[clip])
-    index = sorted({int(k) for k in np.linspace(0, n, min(n, most), endpoint=False)})
-    out = []
-    for k in index:
-        driver.show(clip, k / driver.fps)
-        out.append(local_points(prim))
-    driver.advance(0.0)
-    return out
 
 
 def footprint(prim, driver, phases=(0.0, 0.25, 0.5, 0.75)):

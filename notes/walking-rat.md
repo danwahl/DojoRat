@@ -64,13 +64,11 @@ and the scene build and the episode take the rest.
 
 ## Foot slip
 
-Planted paws slide up to about a centimetre per stance at any walking speed:
-
-- Each paw wants its own body speed: front right 0.079 m/s, front left 0.063, the back paws
-  about 0.060.
-- Within a stance no paw moves at a steady speed.
-- 0.067 m/s (`WALK_SPEED`) is the best single speed. Varying the speed through the gait cycle
-  only gets the drift to about 9 mm.
+Planted paws slide during each stance. Each paw wants its own body speed (front right
+0.079 m/s, front left 0.063, the back paws about 0.060), and none moves at a steady speed within a
+stance. `WALK_SPEED` is AnimaSim's Walk gait speed (`hulls.load("rat")["gaits"]["Walk"]`,
+0.0598 m/s), the single speed that best keeps the planted paws still: a paw drifts about 3.6 mm net
+per stance at it, against 7.5 mm at 0.067 m/s.
 
 Every AnimaSim clip ends on copies of its first frame (Walk on two). `ClipDriver` drops them, or
 the loop would pause and slide all four paws together.
