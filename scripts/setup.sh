@@ -25,7 +25,7 @@ for f in dojorat/tasks/*.py; do
 done
 if [[ ! -f "${ANIMASIM}/usd/animals/rat/rat.usd" ]]; then
   tmp=$(mktemp -d)
-  curl -fsSL https://github.com/danwahl/animasim/releases/download/v0.4.1/animasim-isaacsim-0.4.1.tar.gz \
+  curl -fsSL https://github.com/danwahl/animasim/releases/download/v0.5.0/animasim-isaacsim-0.5.0.tar.gz \
     | tar -xz -C "${tmp}"
   mkdir -p "$(dirname "${ANIMASIM}")"
   mv "${tmp}/AnimaSim" "${ANIMASIM}"

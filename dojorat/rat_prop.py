@@ -1,6 +1,6 @@
 """An animated rat for Isaac Sim scenes that walks a straight line and then idles.
 
-The rat is AnimaSim 0.4.1's Quaternius rat (CC0), in its default textured shading variant.
+The rat is AnimaSim 0.5.0's Quaternius rat (CC0), in its default textured shading variant.
 The skinned mesh has no physics; add_body() gives the rat separate dynamic bodies, which its owner
 steers or puts through RatBodies and poses the root from (place_free): a live rat's, the convex
 hull of the skinned mesh over up to 40 frames of each clip it walks or idles in (body_points), and
