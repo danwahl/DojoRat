@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run episode.sh in the container, with the patched RoboProbe in place of XPolicyLab, DojoRat's
 # tasks mounted into RoboDojo's tree, and each task's recipe under its name in RoboProbe's.
-# Usage: run_episode.sh TASK LAYOUT RUN_ID
+# Usage: run_episode.sh TASK LAYOUTS RUN_ID  (LAYOUTS comma-separated)
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 name="robodojo-$3"

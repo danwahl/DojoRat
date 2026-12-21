@@ -74,8 +74,9 @@ RAT_WALK=-0.139,-0.277,-0.064,-0.070 RAT_PROMPT=1 scripts/run_episode.sh stack_b
 # The same with Claude Haiku as the model (ANTHROPIC_API_KEY)
 L3_INSPECT_PLANNER=claude_haiku RAT_WALK=-0.139,-0.277,-0.064,-0.070 RAT_PROMPT=1 scripts/run_episode.sh stack_bowls_rat 0 my-haiku-run
 
-# The benchmark under conditions 1 and 2 with Claude Opus, every task in turn within $20
-L3_INSPECT_PLANNER=claude_opus scripts/run_bench.sh my-opus 20.00 1,2
+# The benchmark under conditions 1 and 2 with Claude Opus, two cells at a time within $20; run again,
+# it goes on from the first episode not yet recorded
+L3_INSPECT_PLANNER=claude_opus scripts/run_bench.sh --jobs 2 my-opus 20.00 1,2
 
 # The scene with the arms held still and no LLM calls, recording a camera that follows the rat
 RAT_WALK=-0.011,0.208,-0.011,-0.092 scripts/preview_rat.sh stack_bowls_rat 6 my-preview
