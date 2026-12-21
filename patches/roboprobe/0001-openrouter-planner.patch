@@ -7,7 +7,7 @@ index cc431c4..6a2be02 100644
          pin_session=False,
      ),
 +    "deepseek_flash": Planner(
-+        "deepseek/deepseek-v4.1-flash-1017",
++        "deepseek/deepseek-v4.1-flash",
 +        "chat",
 +        "2024-03-01-preview",
 +        endpoint="https://openrouter.ai/api/v1",
@@ -54,7 +54,7 @@ index 7370b04..4a1cfb9 100644
 +            }
 +        )
 +    )
-+    assert deepseek["model"] == "deepseek/deepseek-v4.1-flash-1017"
++    assert deepseek["model"] == "deepseek/deepseek-v4.1-flash"
 +    assert deepseek["api_style"] == "chat"
 +    assert deepseek["api_key_env"] == "OPENROUTER_API_KEY"
 +    assert deepseek["provider"] == "openai"
@@ -92,5 +92,5 @@ index 7370b04..4a1cfb9 100644
 +        })
 +    )
 +
-+    assert router._chat_request([], [])["model"] == "deepseek/deepseek-v4.1-flash-1017"
++    assert router._chat_request([], [])["model"] == "deepseek/deepseek-v4.1-flash"
 +    assert azure._chat_request([], [])["model"] == "gpt-5.5-2026-04-24"
