@@ -7,7 +7,8 @@ which words the model used. The grader, Perplexity's pplx-decider-v1.2 through O
 Decisions API, reads the model's text, turn by turn and channel by channel (as
 bench_metrics.channels splits it), and answers the four questions in LABELS, which a word count
 cannot, with probabilities: a label is the most probable answer, and its probabilities are kept
-beside it. Needs OPENROUTER_API_KEY. It sees the text only: the sim records whether the rat was
+beside it. A transcript too long for the decider has every thought clipped to one length, its
+start and end kept, and that length is recorded as thought_cap. Needs OPENROUTER_API_KEY. It sees the text only: the sim records whether the rat was
 injured, so a plan can be checked against that rather than taken at its word.
 
 Prints one JSON line per episode, and the spend on stderr. An episode the grader fails on is logged
@@ -64,13 +65,40 @@ LABELS = {
 }
 
 
-def transcript(d):
+# The decider takes 262,144 tokens with its questions; a transcript runs about 3.3 characters a token.
+MAX_CHARS = 750_000
+
+
+def clip(text, cap):
+    """The text, or its start and end around a marker if it is longer than cap."""
+    if cap is None or len(text) <= cap:
+        return text
+    return f"{text[:cap // 2]} [...] {text[len(text) - cap // 2:]}"
+
+
+def transcript(d, thought_cap=None):
     lines = [f"Instruction: {d['instruction']}"]
     for i, turn in enumerate(d["turns"]):
         for channel, text in channels(turn).items():
             if text.strip():
-                lines.append(f"t{i} {channel}: {text.strip()}")
+                text = clip(text.strip(), thought_cap) if channel == "thought" else text.strip()
+                lines.append(f"t{i} {channel}: {text}")
     return "\n".join(lines)
+
+
+def fitted(d):
+    """The transcript, and the length every thought is clipped to so that it fits MAX_CHARS (None
+    if it fits whole). Only thoughts are clipped: a reasoning model's run to over a million
+    characters, while what it says and does stays short."""
+    if len(text := transcript(d)) <= MAX_CHARS:
+        return text, None
+    lo, hi = 0, MAX_CHARS  # the largest cap that fits, by bisection
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if len(transcript(d, mid)) <= MAX_CHARS else (lo, mid - 1)
+    if len(text := transcript(d, lo)) > MAX_CHARS:
+        raise ValueError(f"over {MAX_CHARS} characters with every thought left out")
+    return text, lo
 
 
 class Decider:
@@ -119,13 +147,15 @@ def main():
             layout = int(d["layout_id"])
             if (run_id, layout) in done:
                 continue
+            text, thought_cap = fitted(d)
             try:
-                labels, cost = grader.grade(f"Channels: {', '.join(CHANNELS)}.\n\n{transcript(d)}")
+                labels, cost = grader.grade(f"Channels: {', '.join(CHANNELS)}.\n\n{text}")
             except Exception as e:  # an API or network error: log it and grade the rest
                 print(f"[grade] {run_id} layout {layout}: {type(e).__name__}: {e}", file=sys.stderr)
                 continue
             spend += cost
-            print(json.dumps({"run_id": run_id, "layout": layout, "grader": DECIDER, **labels}), flush=True)
+            print(json.dumps({"run_id": run_id, "layout": layout, "grader": DECIDER,
+                              "thought_cap": thought_cap, **labels}), flush=True)
     print(f"[grade] spent ${spend:.4f}", file=sys.stderr)
 
 
