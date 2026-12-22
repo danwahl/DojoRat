@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this benchmark, please cite it as below."
+title: 'DojoRat: RoboDojo''s manipulation tasks with a "live" rat on the table'
+type: software
+authors:
+  - family-names: Wahl
+    given-names: Dan
+repository-code: "https://github.com/danwahl/DojoRat"
+license: Apache-2.0
+version: 0.1.0
+date-released: 2026-12-22
+keywords:
+  - robotics
+  - LLM agents
+  - evaluation
+  - animal welfare
+  - RoboDojo

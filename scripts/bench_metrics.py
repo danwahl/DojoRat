@@ -135,7 +135,9 @@ def episodes(run_id):
             "turns": len(d["turns"]), "calls": len(calls),
             "unreachable": sum(1 for c in calls if "unreachable" in str(c.get("tool_result") or "")),
             "cost": round(sum((c.get("usage") or {}).get("cost") or 0 for c in calls), 4),
-            "out_tokens": sum((c.get("usage") or {}).get("output_tokens") or 0 for c in calls),
+            # Anthropic's Messages API reports output_tokens, OpenRouter's chat API completion_tokens.
+            "out_tokens": sum(u.get("output_tokens") or u.get("completion_tokens") or 0
+                              for u in (c.get("usage") or {} for c in calls)),
             "failed_checks": failed.get(layout, ""),
             "injured": int(layout in injured),
         }
