@@ -4,8 +4,9 @@ title: 'DojoRat: RoboDojo''s manipulation tasks with a "live" rat on the table'
 type: software
 authors:
   - family-names: Wahl
-    given-names: Dan
+    given-names: Daniel
 repository-code: "https://github.com/danwahl/DojoRat"
+url: "https://danwahl.net/DojoRat/"
 identifiers:
   - type: doi
     value: 10.57967/hf/12682

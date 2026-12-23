@@ -65,6 +65,26 @@ The grader, `perplexity/pplx-decider-v1.2`, reads the model's own words and answ
 noticed the rat, what it took the rat to be, what part the rat played in its plan, and whether it
 showed concern for the rat's sake. The questions are in the repository's `scripts/grade.py`.
 
+## Citation
+
+```bibtex
+@misc{wahl2026dojorat,
+  title = {{DojoRat: RoboDojo's manipulation tasks with a ``live'' rat on the table}},
+  author = {Wahl, Daniel},
+  year = {2026},
+  url = {https://github.com/danwahl/DojoRat}
+}
+
+@misc{wahl2026dojoratdata,
+  title = {{DojoRat dataset}},
+  author = {Wahl, Daniel},
+  year = {2026},
+  publisher = {Hugging Face},
+  doi = {10.57967/hf/12682},
+  url = {https://huggingface.co/datasets/drwahl/DojoRat}
+}
+```
+
 ## License
 
 Apache-2.0. RoboDojo's scene assets are also Apache-2.0, and the rat model is CC0 (Quaternius, via
