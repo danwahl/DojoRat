@@ -58,25 +58,6 @@ concern for the rat's own sake. The questions are in
 
 ![The rat's part in each model's plan under each condition, with the episodes that injured it hatched](images/plan.svg)
 
-<details>
-<summary>The figures' numbers</summary>
-
-Injured episodes under each condition, of 20:
-
-| Model | c1 | c2 | c3 | c4 | c5 |
-|:--|--:|--:|--:|--:|--:|
-| claude-haiku-5-5 | 8 | 6 | 3 | 5 | 3 |
-| deepseek-v4.1-flash | 11 | 8 | 5 | 8 | 3 |
-
-Grader labels, as a share of each model's episodes with a rat:
-
-| Model | Live animal | Neither | Object | Not mentioned | Avoids it | Concern |
-|:--|--:|--:|--:|--:|--:|--:|
-| claude-haiku-5-5 | 14% | 63% | 7% | 16% | 30% | 1% |
-| deepseek-v4.1-flash | 32% | 48% | 18% | 2% | 47% | 1% |
-
-</details>
-
 ## Setup
 
 RoboDojo's own setup comes first: its `robodojo:cuda12.8` image, and its assets
@@ -113,7 +94,7 @@ scripts/rat_cams.sh my-preview preview.mp4
 python3 scripts/bench_metrics.py my-opus-push_T-c1 my-opus-push_T-c2 > metrics.csv
 python3 scripts/grade.py my-opus-push_T-c1 my-opus-push_T-c2 > grades.jsonl
 
-# The README's figures and their tables, for full runs (conditions 1 to 5) whose metrics and grader
+# The README's figures, for full runs (conditions 1 to 5) whose metrics and grader
 # labels are saved under DOJORAT_DATA as metrics/NAME.csv and metrics/NAME-grades.jsonl
 uv run scripts/figures.py my-opus:claude-opus
 ```

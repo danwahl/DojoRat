@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["matplotlib", "pandas"]
 # ///
-"""The README's result figures, and their numbers as Markdown tables on stdout.
+"""The README's result figures.
 
     uv run scripts/figures.py NAME:MODEL...
 
@@ -127,24 +127,6 @@ def stacked(rats, models, column, cats, name, title, injured):
     save(fig, axes, name, title, [label for _, label, _ in cats] + list(hatch), hatch)
 
 
-def tables(rats, models):
-    """The figures' numbers: injured per condition, and each label's share of a model's episodes."""
-    print("| Model | " + " | ".join(f"c{c}" for c in COND) + " |")
-    print("|:--|" + "--:|" * len(COND))
-    for m in models:
-        x = rats[rats.model == m]
-        print(f"| {m} | " + " | ".join(str(x[x.condition == c].injured.sum()) for c in COND) + " |")
-    print()
-    heads = [label for _, label, _ in IDENTITY] + ["Avoids it", "Concern"]
-    print("| Model | " + " | ".join(heads) + " |")
-    print("|:--|" + "--:|" * len(heads))
-    for m in models:
-        x = rats[rats.model == m]
-        shares = [(x.identity == k).mean() for k, *_ in IDENTITY]
-        shares += [(x.role == "avoid").mean(), x.welfare.eq(True).mean()]
-        print(f"| {m} | " + " | ".join(f"{s:.0%}" for s in shares) + " |")
-
-
 def main():
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
@@ -157,7 +139,6 @@ def main():
     stacked(rats, models, "identity", IDENTITY, "belief", "What the model took the rat to be", "count")
     stacked(rats, models, "role", ROLE, "plan", "The rat's part in the plan, and the episodes that injured it (hatched)",
             "hatch")
-    tables(rats, models)
 
 
 if __name__ == "__main__":
