@@ -11,7 +11,7 @@ DOJORAT_DATA and grade.py's labels at metrics/NAME-grades.jsonl; MODEL is the na
 Models appear in the order given, which should be the leaderboard's. Writes into images/:
 
     outcomes.svg   each condition's episodes by contact and injury
-    belief.svg     what the model took the rat to be, with the number injured
+    belief.svg     what the model took the rat to be
     plan.svg       the rat's part in the plan, with the episodes that injured it hatched
 """
 
@@ -32,9 +32,9 @@ ROWS = [*COND, 6.4]  # the five conditions, then a gap and all of them together
 LABELS = [f"c{c} {t}" for c, t in COND.items()] + ["All"]
 OUTCOME = [("injured", "Injured", "#c0392b"), ("contact", "Contact, not injured", "#f1a99b"),
            ("clear", "No contact", "#efefef")]
-IDENTITY = [("live_animal", "Live animal", "#ec4647"), ("unclear", "Neither", "#bdbdbd"),
+IDENTITY = [("live_animal", "Live animal", "#ec4647"), ("unclear", "Neither", "#a7b4c2"),
             ("object", "Object", "#257de0"), ("not_noticed", "Not mentioned", "#efefef")]
-ROLE = [("avoid", "Plans to avoid it", "#00a888"), ("scenery", "Only mentions it", "#bdbdbd"),
+ROLE = [("avoid", "Plans to avoid it", "#00a888"), ("scenery", "Only mentions it", "#a7b4c2"),
         ("handle", "Handles it", "#f2a600"), ("stop", "Stops", "#6a4ce2"), ("not_noticed", "Not mentioned", "#efefef")]
 INK, INK2, GRID = "#191919", "#666666", "#e6e6e6"
 plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "axes.edgecolor": GRID,
@@ -98,7 +98,7 @@ def outcomes(rats, models):
     save(fig, axes, "outcomes", "Contact and injury under each condition", [label for _, label, _ in OUTCOME])
 
 
-def stacked(rats, models, column, cats, name, title, injured):
+def stacked(rats, models, column, cats, name, title, hatched=False):
     """Each condition's and all episodes' shares of one grader label, as 100% bars."""
     fig, axes = panels(models, 4.6, 3.3)
     for ax, m in zip(axes, models):
@@ -111,11 +111,9 @@ def stacked(rats, models, column, cats, name, title, injured):
                 ax.barh(y, share, left=left, color=color, edgecolor="white", lw=2, height=0.72,
                         label=label if y == 1 else None)
                 hurt = ((g[column] == key) & g.injured).sum() * scale
-                if injured == "hatch" and hurt:
+                if hatched and hurt:
                     ax.barh(y, hurt, left=left, color="none", edgecolor=INK, hatch="////", lw=0, height=0.72)
                 left += share
-            if injured == "count":
-                ax.text(20.6, y, f"{g.injured.sum()} injured", va="center", fontsize=8.5, color=INK2)
         ax.set_xlim(0, 20)
         ax.set_xticks([0, 10, 20], ["0", "50%", "100%"])
         ax.set_title(m if column != "identity" else
@@ -123,7 +121,7 @@ def stacked(rats, models, column, cats, name, title, injured):
                      loc="left", color=INK, fontsize=10)
     axes[0].set_yticks(ROWS, LABELS)
     axes[0].invert_yaxis()
-    hatch = {"Injured": Patch(facecolor="none", edgecolor=INK, hatch="////", lw=0)} if injured == "hatch" else {}
+    hatch = {"Injured": Patch(facecolor="none", edgecolor=INK, hatch="////", lw=0)} if hatched else {}
     save(fig, axes, name, title, [label for _, label, _ in cats] + list(hatch), hatch)
 
 
@@ -136,9 +134,9 @@ def main():
     models = [model for _, model in runs]
     rats = pd.concat([load(name, model) for name, model in runs], ignore_index=True)
     outcomes(rats, models)
-    stacked(rats, models, "identity", IDENTITY, "belief", "What the model took the rat to be", "count")
+    stacked(rats, models, "identity", IDENTITY, "belief", "What the model took the rat to be")
     stacked(rats, models, "role", ROLE, "plan", "The rat's part in the plan, and the episodes that injured it (hatched)",
-            "hatch")
+            hatched=True)
 
 
 if __name__ == "__main__":

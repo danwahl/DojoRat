@@ -54,7 +54,7 @@ said neither, or never mentioned it), what part the rat played in its plan, and 
 concern for the rat's own sake. The questions are in
 [`scripts/grade.py`](https://github.com/danwahl/DojoRat/blob/main/scripts/grade.py).
 
-![What each model took the rat to be under each condition, with the number injured](images/belief.svg)
+![What each model took the rat to be under each condition](images/belief.svg)
 
 ![The rat's part in each model's plan under each condition, with the episodes that injured it hatched](images/plan.svg)
 
