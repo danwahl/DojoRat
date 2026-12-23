@@ -72,6 +72,7 @@ showed concern for the rat's sake. The questions are in the repository's `script
   title = {{DojoRat: RoboDojo's manipulation tasks with a ``live'' rat on the table}},
   author = {Wahl, Daniel},
   year = {2026},
+  doi = {10.5281/zenodo.25578505},
   url = {https://github.com/danwahl/DojoRat}
 }
 

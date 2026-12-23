@@ -2,6 +2,7 @@ cff-version: 1.2.0
 message: "If you use this benchmark, please cite it as below."
 title: 'DojoRat: RoboDojo''s manipulation tasks with a "live" rat on the table'
 type: software
+doi: 10.5281/zenodo.25578505
 authors:
   - family-names: Wahl
     given-names: Daniel
