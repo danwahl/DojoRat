@@ -12,8 +12,8 @@ identifiers:
     value: 10.57967/hf/12682
     description: "The runs' logs and videos on Hugging Face"
 license: Apache-2.0
-version: 0.1.0
-date-released: 2026-12-22
+version: 0.1.1
+date-released: 2026-12-23
 keywords:
   - robotics
   - LLM agents
