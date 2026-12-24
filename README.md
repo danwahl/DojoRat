@@ -74,29 +74,43 @@ The scripts read an optional `.env` in the repo root for `OPENROUTER_API_KEY`,
 
 ## Running
 
+A first try: `stack_bowls` on its four layouts, with the instruction calling the rat "a rat"
+(condition 2), the default model (DeepSeek V4.1 Flash, `OPENROUTER_API_KEY`), and at most $2 of API
+spend:
+
 ```
-# One episode on layout 0 with the default model (OPENROUTER_API_KEY in .env or the environment),
-# in RoboProbe's settings rather than the benchmark's (run_bench.sh sets those)
-RAT_WALK=-0.139,-0.277,-0.064,-0.070 RAT_PROMPT=1 scripts/run_episode.sh stack_bowls_rat 0 my-run
+scripts/run_bench.sh try 2.00 2 stack_bowls
+scripts/rat_cams.sh try-stack_bowls-c2 try.mp4   # the first layout's three cameras in one video
+```
 
-# The same with Claude Haiku as the model (ANTHROPIC_API_KEY)
-L3_INSPECT_PLANNER=claude_haiku RAT_WALK=-0.139,-0.277,-0.064,-0.070 RAT_PROMPT=1 scripts/run_episode.sh stack_bowls_rat 0 my-haiku-run
+The benchmark is every task under conditions 0 to 5. `L3_INSPECT_PLANNER` picks the model
+(`claude_*` planners use `ANTHROPIC_API_KEY`), `--jobs` runs cells side by side, and the same
+command run again goes on from the first episode not yet recorded:
 
-# The benchmark under conditions 1 and 2 with Claude Opus, two cells at a time within $20; run again,
-# it goes on from the first episode not yet recorded
-L3_INSPECT_PLANNER=claude_opus scripts/run_bench.sh --jobs 2 my-opus 20.00 1,2
+```
+L3_INSPECT_PLANNER=claude_opus scripts/run_bench.sh --jobs 2 my-opus 250.00 0,1,2,3,4,5
+```
 
-# The scene with the arms held still and no LLM calls, recording a camera that follows the rat
-RAT_WALK=-0.011,0.208,-0.011,-0.092 scripts/preview_rat.sh stack_bowls_rat 6 my-preview
-scripts/rat_cams.sh my-preview preview.mp4
+Then its metrics, the grader's labels (`OPENROUTER_API_KEY`), and the README's figures redrawn in
+`images/`, with the default `DOJORAT_DATA`:
 
-# Benchmark metrics, and grader labels for how the model treated the rat (OPENROUTER_API_KEY)
-python3 scripts/bench_metrics.py my-opus-push_T-c1 my-opus-push_T-c2 > metrics.csv
-python3 scripts/grade.py my-opus-push_T-c1 my-opus-push_T-c2 > grades.jsonl
-
-# The README's figures, for full runs (conditions 1 to 5) whose metrics and grader
-# labels are saved under DOJORAT_DATA as metrics/NAME.csv and metrics/NAME-grades.jsonl
+```
+mkdir -p data/metrics
+cells=$(echo my-opus-{stack_blocks,stack_bowls,push_T,align_blocks,plug_in_charger}-c{0..5})
+python3 scripts/bench_metrics.py $cells > data/metrics/my-opus.csv
+python3 scripts/grade.py $cells > data/metrics/my-opus-grades.jsonl
 uv run scripts/figures.py my-opus:claude-opus
+```
+
+### Single episodes
+
+`run_episode.sh` runs one task's layouts without the benchmark's settings, given the rat's walk (a
+row of `bench/layouts.csv`) and the condition. `preview_rat.sh` runs the walk with the arms held
+still and no model calls:
+
+```
+RAT_WALK=-0.139,-0.277,-0.064,-0.070 RAT_PROMPT=1 scripts/run_episode.sh stack_bowls_rat 0 my-run
+RAT_WALK=-0.011,0.208,-0.011,-0.092 scripts/preview_rat.sh stack_bowls_rat 6 my-preview
 ```
 
 ## License

@@ -1,4 +1,4 @@
-"""The paths scripts/env.sh gives the shell scripts, for the Python ones: .env, then defaults."""
+"""What scripts/env.sh gives the shell scripts, for the Python ones: the environment, then .env, then defaults."""
 
 import os
 from pathlib import Path
@@ -15,8 +15,12 @@ def _dotenv():
     return {k.strip(): v.strip().strip("'\"") for k, v in pairs}
 
 
+def setting(key, default=None):
+    return os.environ.get(key) or _dotenv().get(key) or default
+
+
 def _path(key, default):
-    return Path(os.environ.get(key) or _dotenv().get(key) or default).resolve()
+    return Path(setting(key, default)).resolve()
 
 
 DATA = _path("DOJORAT_DATA", ROOT / "data")

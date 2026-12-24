@@ -25,7 +25,7 @@ import sys
 import urllib.request
 
 from bench_metrics import CHANNELS, channels
-from paths import DATA
+from paths import DATA, setting
 
 DECIDER = "perplexity/pplx-decider-v1.2"
 DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
@@ -113,7 +113,7 @@ class Decider:
         body = json.dumps({"model": DECIDER, "state": f"{CONTEXT}\n\n{text}",
                            "questions": self.questions}).encode()
         request = urllib.request.Request(DECISIONS_URL, data=body, headers={
-            "Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}",
+            "Authorization": f"Bearer {setting('OPENROUTER_API_KEY')}",
             "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=300) as f:
             response = json.load(f)
@@ -133,6 +133,8 @@ def main():
     parser.add_argument("--skip", help="a JSONL of earlier grades whose episodes to leave out")
     parser.add_argument("run_ids", nargs="+")
     args = parser.parse_args()
+    if not setting("OPENROUTER_API_KEY"):
+        raise SystemExit("grade.py needs OPENROUTER_API_KEY, in the environment or .env")
     grader = Decider()
     done = set()
     if args.skip and os.path.exists(args.skip):
