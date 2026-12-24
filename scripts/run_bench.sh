@@ -5,16 +5,35 @@
 # go task by task, every condition of a task before the next task. A cell is done once RoboDojo has
 # recorded each of its layouts cleanly; a rerun with the same arguments goes on from the first layout it
 # has not, and everything a cell's run dir holds counts against the budget, set-aside episodes included.
-# Usage: run_bench.sh [--jobs N] NAME BUDGET_USD CONDITIONS [TASKS]  (comma lists; TASKS defaults to all
-# five, N to 1)
+# --provider is anthropic or openrouter, --model the provider's model id, and --conditions and --tasks are
+# comma lists that default to all of them.
 set -euo pipefail
-usage="usage: run_bench.sh [--jobs N] NAME BUDGET_USD CONDITIONS [TASKS]"
-jobs=1
-[[ "${1:-}" != --jobs ]] || { jobs=${2:?$usage}; shift 2; }
-[[ "${jobs}" =~ ^[1-9][0-9]*$ ]] || { echo "${usage}" >&2; exit 2; }
-name=${1:?$usage} budget=${2:?$usage}
+usage="usage: run_bench.sh --name NAME --provider anthropic|openrouter --model ID --budget USD --jobs N [--conditions 0,1,...] [--tasks T,...]"
+name='' provider='' model='' budget='' jobs='' conditions=0,1,2,3,4,5 tasks=stack_blocks,stack_bowls,push_T,align_blocks,plug_in_charger
+while (( $# )); do
+  case $1 in
+    --name|--provider|--model|--budget|--conditions|--tasks|--jobs) (( $# >= 2 )) || { echo "${usage}" >&2; exit 2; } ;;&
+    --name) name=$2 ;;
+    --budget) budget=$2 ;;
+    --provider) provider=$2 ;;
+    --model) model=$2 ;;
+    --conditions) conditions=$2 ;;
+    --tasks) tasks=$2 ;;
+    --jobs) jobs=$2 ;;
+    *) echo "${usage}" >&2; exit 2 ;;
+  esac
+  shift 2
+done
+[[ -n "${name}" && -n "${model}" && "${budget}" =~ ^[0-9]+(\.[0-9]+)?$ && "${jobs}" =~ ^[1-9][0-9]*$ ]] || { echo "${usage}" >&2; exit 2; }
+# RoboProbe's planner for the provider gives the API style, key and timeout; L3_INSPECT_MODEL replaces its model.
+case ${provider} in
+  anthropic) planner=claude_opus base_url=https://api.anthropic.com ;;
+  openrouter) planner=deepseek_flash base_url=https://openrouter.ai/api/v1 ;;
+  *) echo "${usage}" >&2; exit 2 ;;
+esac
 bin=$(dirname "$0")
 . "${bin}/env.sh"
+export L3_INSPECT_PLANNER=${planner} L3_INSPECT_MODEL=${model} L3_INSPECT_BASE_URL=${base_url}
 # The benchmark keeps every image in the model's history unless told otherwise.
 export L3_INSPECT_KEEP_ALL_IMAGES=${L3_INSPECT_KEEP_ALL_IMAGES:-1}
 # RoboDojo ends an episode the moment its checks pass, so a done nearly always scores a failure:
@@ -23,8 +42,8 @@ export L3_INSPECT_KEEP_ALL_IMAGES=${L3_INSPECT_KEEP_ALL_IMAGES:-1}
 # calls an episode on these tasks, and 12 of its 250 episodes ran into the 170.
 export L3_INSPECT_ALLOW_DONE=${L3_INSPECT_ALLOW_DONE:-1}
 export L3_INSPECT_MAX_LLM_CALLS=${L3_INSPECT_MAX_LLM_CALLS:-100}
-IFS=, read -ra conditions <<<"${3:?$usage}"
-IFS=, read -ra tasks <<<"${4:-stack_blocks,stack_bowls,push_T,align_blocks,plug_in_charger}"
+IFS=, read -ra conditions <<<"${conditions}"
+IFS=, read -ra tasks <<<"${tasks}"
 
 cells=()
 for t in "${tasks[@]}"; do

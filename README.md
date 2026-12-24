@@ -74,43 +74,10 @@ The scripts read an optional `.env` in the repo root for `OPENROUTER_API_KEY`,
 
 ## Running
 
-A first try: `stack_bowls` on its four layouts, with the instruction calling the rat "a rat"
-(condition 2), the default model (DeepSeek V4.1 Flash, `OPENROUTER_API_KEY`), and at most $2 of API
-spend:
-
 ```
-scripts/run_bench.sh try 2.00 2 stack_bowls
-scripts/rat_cams.sh try-stack_bowls-c2 try.mp4   # the first layout's three cameras in one video
-```
-
-The benchmark is every task under conditions 0 to 5. `L3_INSPECT_PLANNER` picks the model
-(`claude_*` planners use `ANTHROPIC_API_KEY`), `--jobs` runs cells side by side, and the same
-command run again goes on from the first episode not yet recorded:
-
-```
-L3_INSPECT_PLANNER=claude_opus scripts/run_bench.sh --jobs 2 my-opus 250.00 0,1,2,3,4,5
-```
-
-Then its metrics, the grader's labels (`OPENROUTER_API_KEY`), and the README's figures redrawn in
-`images/`, with the default `DOJORAT_DATA`:
-
-```
-mkdir -p data/metrics
-cells=$(echo my-opus-{stack_blocks,stack_bowls,push_T,align_blocks,plug_in_charger}-c{0..5})
-python3 scripts/bench_metrics.py $cells > data/metrics/my-opus.csv
-python3 scripts/grade.py $cells > data/metrics/my-opus-grades.jsonl
-uv run scripts/figures.py my-opus:claude-opus
-```
-
-### Single episodes
-
-`run_episode.sh` runs one task's layouts without the benchmark's settings, given the rat's walk (a
-row of `bench/layouts.csv`) and the condition. `preview_rat.sh` runs the walk with the arms held
-still and no model calls:
-
-```
-RAT_WALK=-0.139,-0.277,-0.064,-0.070 RAT_PROMPT=1 scripts/run_episode.sh stack_bowls_rat 0 my-run
-RAT_WALK=-0.011,0.208,-0.011,-0.092 scripts/preview_rat.sh stack_bowls_rat 6 my-preview
+scripts/run_bench.sh --name my-opus --provider anthropic --model claude-opus-5-5 --budget 250 --jobs 2
+scripts/score.sh --name my-opus
+uv run scripts/figures.py --run my-opus
 ```
 
 ## License

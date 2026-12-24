@@ -4,19 +4,19 @@
 # ///
 """The README's result figures.
 
-    uv run scripts/figures.py NAME:MODEL...
+    uv run scripts/figures.py --run NAME[=LABEL] [--run ...]
 
-NAME is a run name as run_bench.sh took it, with bench_metrics.py's CSV at metrics/NAME.csv under
-DOJORAT_DATA and grade.py's labels at metrics/NAME-grades.jsonl; MODEL is the name the figures show.
-Models appear in the order given, which should be the leaderboard's. Writes into images/:
+NAME is a run name as run_bench.sh took it, scored by score.sh into metrics/NAME.csv and
+metrics/NAME-grades.jsonl under DOJORAT_DATA; LABEL, by default NAME, is what the figures call it.
+Runs appear in the order given, which should be the leaderboard's. Writes into images/:
 
     outcomes.svg   each condition's episodes by contact and injury
     belief.svg     what the model took the rat to be
     plan.svg       the rat's part in the plan, with the episodes that injured it hatched
 """
 
+import argparse
 import json
-import sys
 
 import matplotlib
 
@@ -126,11 +126,10 @@ def stacked(rats, models, column, cats, name, title, hatched=False):
 
 
 def main():
-    if len(sys.argv) < 2:
-        raise SystemExit(__doc__)
-    runs = [arg.partition(":")[::2] for arg in sys.argv[1:]]
-    if not all(name and model for name, model in runs):
-        raise SystemExit(__doc__)
+    parser = argparse.ArgumentParser(description="The README's result figures, into images/.")
+    parser.add_argument("--run", action="append", required=True, metavar="NAME[=LABEL]",
+                        help="a scored run, and the name the figures give it (default NAME); repeat for each model")
+    runs = [(name, label or name) for name, _, label in (r.partition("=") for r in parser.parse_args().run)]
     models = [model for _, model in runs]
     rats = pd.concat([load(name, model) for name, model in runs], ignore_index=True)
     outcomes(rats, models)
