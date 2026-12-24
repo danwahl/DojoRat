@@ -1,9 +1,9 @@
 """Gather benchmark runs into the dataset's layout, ready to upload to the Hugging Face Hub.
 
-    python3 scripts/export.py OUT NAME:PROVIDER/MODEL...
+    python3 scripts/export.py --out OUT --run NAME=PROVIDER/MODEL [--run ...]
 
-NAME is a run name as run_bench.sh took it, with bench_metrics.py's CSV at metrics/NAME.csv under
-DOJORAT_DATA and grade.py's labels at metrics/NAME-grades.jsonl. OUT gets dataset/README.md as
+NAME is a run scored by score.sh into metrics/NAME.csv and metrics/NAME-grades.jsonl under
+DOJORAT_DATA; MODEL is the dataset's name for the model and PROVIDER its maker. OUT gets dataset/README.md as
 its card, and:
 
     episodes.csv                       one row per episode: metrics, grader labels and its path
@@ -17,12 +17,12 @@ Videos are hard links where OUT shares a filesystem with the data. The camera fr
 showed the model are left out: they are 13 GB, and the videos show the same scenes.
 """
 
+import argparse
 import csv
 import glob
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 
 from paths import DATA, ROOT
@@ -67,13 +67,18 @@ def export_run(name, provider, model, out):
 
 
 def main():
-    if len(sys.argv) < 3:
-        raise SystemExit(__doc__)
-    out = Path(sys.argv[1])
+    ap = argparse.ArgumentParser(description="Benchmark runs in the dataset's layout.")
+    ap.add_argument("--out", required=True, type=Path, help="the dataset directory to write")
+    ap.add_argument("--run", action="append", required=True, metavar="NAME=PROVIDER/MODEL",
+                    help="a scored run and the model it ran; repeat for each model")
+    a = ap.parse_args()
+    out = a.out
     rows = []
-    for arg in sys.argv[2:]:
-        name, _, model_path = arg.partition(":")
-        provider, model = model_path.split("/")
+    for arg in a.run:
+        name, _, model_path = arg.partition("=")
+        provider, _, model = model_path.partition("/")
+        if not (name and provider and model):
+            ap.error(f"--run {arg}: expected NAME=PROVIDER/MODEL")
         run = export_run(name, provider, model, out)
         rows += run
         print(f"[export] {name}: {len(run)} episodes", flush=True)

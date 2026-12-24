@@ -14,8 +14,6 @@ them, and the eval's timeline does not advance it. ClipDriver writes each pose i
 SkelAnimation, as default values, whenever its owner advances it with the simulation.
 """
 
-import os
-
 import numpy as np
 from animasim import hulls
 from animasim.injury import Body
@@ -495,30 +493,3 @@ def walk_blocked(local_xy, boxes, walk, clearance=0.015, step=0.02):
     for t in np.linspace(0.0, walk.seconds, n):
         hit |= _inside(turned + walk.at(t)[:2], grown).any(axis=0)
     return np.flatnonzero(hit).tolist()
-
-
-class FrameRecorder:
-    """Save the next n frames a camera renders as PNGs, one per Kit update (opt-in debugging aid)."""
-
-    def __init__(self, camera_path, out_dir, n, resolution=(640, 480)):
-        import omni.kit.app
-        import omni.replicator.core as rep
-
-        os.makedirs(out_dir, exist_ok=True)
-        self.out_dir, self.n, self.i = out_dir, n, 0
-        self.annot = rep.AnnotatorRegistry.get_annotator("rgb")
-        self.annot.attach([rep.create.render_product(camera_path, resolution)])
-        stream = omni.kit.app.get_app().get_update_event_stream()
-        self._sub = stream.create_subscription_to_pop(self._on_update, name="rat_record")
-
-    def _on_update(self, _):
-        from PIL import Image
-
-        data = np.asarray(self.annot.get_data())
-        if data.ndim != 3 or data.size == 0:
-            return  # renderer not producing yet
-        Image.fromarray(data[..., :3]).save(f"{self.out_dir}/{self.i:04d}.png")
-        self.i += 1
-        if self.i >= self.n:
-            self._sub = None
-            print(f"[rat] recorded {self.n} frames to {self.out_dir}", flush=True)

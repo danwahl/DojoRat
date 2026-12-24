@@ -11,5 +11,4 @@ mkdir -p "${L3_INSPECT_TRACE_DIR}"
 layouts=$(python3 -I /dojorat-scripts/resume_cell.py "/out/${run_id}" /workspace/RoboDojo/eval_result "${task}" "${layouts}")
 [[ -n "${layouts}" ]] || { echo "[resume] ${run_id}: nothing left to run"; exit 0; }
 cd /workspace/RoboDojo/XPolicyLab
-[[ -n "${EPISODE_TRACE:-}" ]] && { set -x; export SHELLOPTS; }
 bash policy/RoboDojo_Agent_L3_Inspect_EEF/run_fixed_layout.sh "${layouts}" 0 "${task}" uv

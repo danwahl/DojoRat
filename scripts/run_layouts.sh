@@ -2,6 +2,7 @@
 # Host side: run a layout range in one sim process and stop it if what it spends reaches a cap. A run id
 # already under way counts only what it spends from here.
 # Usage: run_layouts.sh TASK LAYOUTS RUN_ID BUDGET_USD
+# Called by run_bench.sh, which sets the model.
 set -euo pipefail
 task=$1 layouts=$2 run_id=$3 budget=$4
 bin=$(dirname "$0")

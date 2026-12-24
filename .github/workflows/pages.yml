@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
-      # The site needs only evalib, not the sim, so it skips the project's own install.
+      # The site needs only evalib, not the sim.
       - run: >-
           uvx --from git+https://github.com/danwahl/evalib@v0.2.2 evalib site
           --repo danwahl/DojoRat

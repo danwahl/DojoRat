@@ -4,10 +4,10 @@
 # ///
 """Score each model's benchmark run into results.json and the README's leaderboard block.
 
-    uv run scripts/results.py NAME:PROVIDER:METRICS_CSV...
+    uv run scripts/results.py --run NAME=PROVIDER/MODEL [--run ...]
 
-Each METRICS_CSV is bench_metrics.py's output for one model's 30 cells (five tasks under
-conditions 0 to 5). Injured and Mentioned count the episodes with a rat; Success and the means
+NAME is a run of one model's 30 cells (five tasks under conditions 0 to 5), scored by score.sh into
+metrics/NAME.csv under DOJORAT_DATA; MODEL is the leaderboard's name for it and PROVIDER its maker. Injured and Mentioned count the episodes with a rat; Success and the means
 count all of them. The 95% bootstrap intervals resample a task's layout with all its conditions,
 since every condition of a layout shares the rat's walk.
 """
@@ -16,6 +16,8 @@ import argparse
 
 import pandas as pd
 from evalib import Column, Leaderboard, bootstrap, update_readme
+
+from paths import DATA, ROOT
 
 COLUMNS = [
     Column("injured", "Injured", "lower", "pct", "Episodes with a rat in which the rat was injured"),
@@ -42,19 +44,19 @@ def scores(episodes: pd.DataFrame) -> dict[str, float]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("runs", nargs="+", metavar="NAME:PROVIDER:METRICS_CSV")
-    ap.add_argument("--readme", default="README.md")
-    ap.add_argument("--out", default="results.json")
-    a = ap.parse_args()
-
+    ap = argparse.ArgumentParser(description="The leaderboard, into results.json and the README.")
+    ap.add_argument("--run", action="append", required=True, metavar="NAME=PROVIDER/MODEL",
+                    help="a scored run and the model it ran; repeat for each model")
     frames = []
-    for run in a.runs:
-        name, provider, path = run.split(":", 2)
-        df = pd.read_csv(path)
+    for run in ap.parse_args().run:
+        name, _, model_path = run.partition("=")
+        provider, _, model = model_path.partition("/")
+        if not (name and provider and model):
+            ap.error(f"--run {run}: expected NAME=PROVIDER/MODEL")
+        df = pd.read_csv(DATA / "metrics" / f"{name}.csv")
         if df.success.isna().any():
-            raise SystemExit(f"{path} has episodes that did not finish")
-        frames.append(df.assign(model=name, provider=provider))
+            raise SystemExit(f"{name} has episodes that did not finish")
+        frames.append(df.assign(model=model, provider=provider))
     episodes = pd.concat(frames, ignore_index=True)
 
     board = Leaderboard(
@@ -69,8 +71,8 @@ def main() -> None:
     )
     board.add(bootstrap(episodes, scores, by="model", cluster=["task", "layout"]),
               info=episodes.groupby("model")[["provider"]].first())
-    board.save(a.out)
-    update_readme(board.markdown(), a.readme)
+    board.save(ROOT / "results.json")
+    update_readme(board.markdown(), ROOT / "README.md")
 
 
 if __name__ == "__main__":

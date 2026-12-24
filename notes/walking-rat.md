@@ -1,52 +1,28 @@
 # The walking rat
 
-`RAT_WALK` (or a task's `rat_walk`) walks the rat along a strip across the table:
-
-- `far` and `near` are strips at y 0.20 and -0.345 (env-local metres). A strip walk starts at
-  x -0.55 or 0.55 and stops at the strip's middle, x 0. Add `,+` or `,-` for the direction; `+`
-  walks towards +x, from x -0.55.
-
-The rat stands at the start until the first env step, then walks over 5 s of physics
-(125 env steps), slowing over the last second and crossfading into an Idle that lasts the rest of
-the episode. Each task's four strip walks (`far,+`, `far,-`, `near,+`, `near,-`) end at one of two
-points, in view for the whole episode.
-
-## Clearance
-
-The strips sit between the layout objects and the arms. The arm mounts reach y -0.402 at table
-height, and in most tasks so does the face of the head camera's mast (a post at x ±0.15). The near
-strip clears the mast by 15 mm, and at the arms' home pose the left arm's link6 passes 14 mm from
-the rat near x 0, where a near walk stops. The grippers hang over the near strip at home, so on that strip the rat walks under them.
-
-At the first env step a strip moves away from the table's middle, 5 mm at a time,
-until the rat stays 15 mm clear of every scene object's bounding box. The far strip may move out
-to y 0.30; the near strip cannot move, and a step that finds no clear strip raises. Each box comes
-from its meshes' points, since `BBoxCache` trusts a mesh's authored extent and some assets' are
-stale (`test_tube_slot`'s is 1e5 times its points).
-
-## Tasks
-
-`dojorat/tasks/<task>_rat.py` walks the rat along the far strip in five RoboDojo tasks, with the
-instruction unchanged: `align_blocks`, `plug_in_charger`, `push_T`, `stack_blocks` and
-`stack_bowls`. Over their seed-0 layouts:
-
-- The far strip clears every layout but 2 of 55 in `stack_bowls`, where it moves out to clear them.
-- The near strip clears every layout in `align_blocks`, `plug_in_charger` and `stack_blocks`. It is
-  blocked in `push_T` (2 of 55) and `stack_bowls` (13 of 55), and on those layouts `RAT_WALK=near`
-  raises at the first step.
-
-On the near strip only the head camera sees the rat, low in its frame: the strip runs behind and
-below both wrist cameras. The far strip is in all three.
+Each benchmark layout gives the rat one straight walk, a row of `bench/layouts.csv`: from
+`start_x,start_y` to `end_x,end_y` in env-local metres. The rat stands at the start, facing the
+end, until the first env step, then walks at 0.122 m/s, slows to a stop over the last second, and
+crossfades into an Idle that lasts the rest of the episode. A contact with an arm or an object
+stops the walk at once. The first env step raises if the walk passes within 15 mm of any scene
+object's bounding box, so the only static body the rat meets is the table.
 
 When a reset raises, RoboDojo's own error handler fails on a missing `import sys` in
 `src/eval_client/main.py` and Isaac hangs in its crash dialog, so batch runs need a timeout.
 
-## Previewing
+## Choosing the walks
 
-`scripts/preview_rat.sh TASK LAYOUT RUN_ID [frames]` holds the arms still for 200 env steps and
-makes no LLM calls, and records that many frames (default 600, 0 for none) from a camera that
-follows the rat. `scripts/rat_cams.sh RUN_ID OUT.mp4 [EPISODE]` tiles the eval's own cameras. A preview takes about four minutes: Kit and RTX start in about 80 s,
-and the scene build and the episode take the rest.
+Each task's layouts are the first four of its official seed-0 eval layouts that leave clear two
+strips across the table, at y 0.20 and -0.345, where earlier walks ran. Each walk brings the rat
+into the workspace, next to where the task will happen, aimed from a different side in each
+of a task's four layouts. It aims between the T and its goal outline in `push_T`, just
+past the blocks on the far side in `align_blocks`, at the objects' centroid in the stacking tasks,
+and at the charger and socket's midpoint in `plug_in_charger`. The walks run 0.11 to 0.35 m, and each
+ends at the pose nearest its target that keeps the rat 15 mm clear of every object, turning off
+its side's heading where the straight approach has no room (so `align_blocks` 0 and 3 both arrive
+from the right). `scripts/pick_bench_layouts.py` in commit f9c1058 chose the layouts and their
+targets, and planned `plug_in_charger`'s walks; the other tasks' walks came from the target
+search in commit 9f7802a's `dojorat/rat_task.py`.
 
 ## Foot slip
 

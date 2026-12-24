@@ -3,6 +3,7 @@
 # layout with its own walk. A run that spends the cap ends the cell with exit 3; a run that ends any other
 # way with layouts left, such as a sim that crashed, is followed by another, up to three.
 # Usage: run_cell.sh TASK CONDITION RUN_ID BUDGET_USD  (CONDITION is rat_task.PROMPTS' key, 0-5)
+# Called by run_bench.sh, which sets the model.
 set -euo pipefail
 bin=$(dirname "$0")
 [[ "$2" =~ ^[0-5]$ ]] || { echo "CONDITION must be 0-5, got $2" >&2; exit 2; }
